@@ -79,8 +79,9 @@ final class CursorOverlay: NSObject {
     }
 
     /// Chamado a cada leitura da câmera, mesmo parado: é a regularidade que permite prever.
-    func move(to point: CGPoint) {
-        motion.push(point, at: CACurrentMediaTime())
+    func move(to point: CGPoint, at time: Double, interval: Double) {
+        motion.interval = interval
+        motion.push(point, at: time)
         guard let view = panel?.contentView else { return }
         if link == nil {
             let new = view.displayLink(target: self, selector: #selector(step(_:)))

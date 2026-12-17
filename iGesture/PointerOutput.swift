@@ -45,8 +45,8 @@ final class PointerOutput {
     }
 
     /// Fim de uma leitura da câmera: a tela recebe a posição atual, tenha mudado ou não.
-    func tick() {
-        if let cursor { overlay.move(to: cursor) }
+    func tick(at time: Double, interval: Double) {
+        if let cursor { overlay.move(to: cursor, at: time, interval: interval) }
     }
 
     /// O pedido coloca o iGesture na lista; em seguida a tela certa dos Ajustes já abre.

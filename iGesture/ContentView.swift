@@ -260,6 +260,7 @@ private struct CameraPanel: View {
         let capture = live.now.captureMs.map { String(format: "%.0f", $0) } ?? "?"
         return live.now.camera + String(format: "\n%.0f quadros/s · mãos: %d · pinça ", live.now.fps, live.now.hands.count) + pinch
             + "\natraso: câmera \(capture) ms" + String(format: " + visão %.0f ms", live.now.visionMs)
+            + String(format: "\nmediana: câmera a cada %.0f ms, total %.0f ms", live.now.cadence, live.now.delay)
             + String(format: "\nimagem: %.0f × %.0f", live.now.size.width, live.now.size.height)
     }
 }

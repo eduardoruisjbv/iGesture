@@ -58,12 +58,49 @@ struct LineLock {
     }
 }
 
+/// Mediana das últimas medidas. Um engasgo isolado não mexe nela, ao contrário da média.
+struct RunningMedian {
+    private var values: [Double] = []
+    private var next = 0
+    private(set) var value: Double
+
+    init(start: Double) { value = start }
+
+    mutating func add(_ x: Double) {
+        if values.count < 45 { values.append(x) } else { values[next] = x; next = (next + 1) % 45 }
+        // As primeiras medidas ainda dizem pouco: fica com o valor do último uso.
+        if values.count >= 9 { value = values.sorted()[values.count / 2] }
+    }
+}
+
+/// Sincroniza câmera e leitura. Cada posição recebe a hora em que foi capturada mais o atraso mediano,
+/// e não a hora em que a leitura terminou, que varia de um quadro para outro.
+struct CameraClock {
+    private(set) var delay: RunningMedian
+    private(set) var interval: RunningMedian
+    private var last: Double?
+
+    init(delay: Double = 0.075, interval: Double = 1.0 / 30) {
+        self.delay = RunningMedian(start: delay)
+        self.interval = RunningMedian(start: interval)
+    }
+
+    /// `captured` e `ready` em segundos do mesmo relógio. Devolve a hora regular desta posição.
+    mutating func stamp(captured: Double, ready: Double) -> Double {
+        delay.add(ready - captured)
+        if let last, captured > last, captured - last < 0.12 { interval.add(captured - last) }
+        last = captured
+        return captured + delay.value
+    }
+}
+
 /// Leva leituras irregulares da câmera ao ritmo da tela.
 /// Mostra a posição de 0,6 quadro atrás: quase sempre entre duas leituras reais, o que dá movimento contínuo.
 /// O trecho que falta é previsto, e a previsão some quando a mão freia, para o cursor não passar do ponto.
 struct CursorMotion {
     private var samples: [(t: Double, p: CGPoint)] = []
-    private var interval = 1.0 / 30
+    /// Cadência mediana da câmera.
+    var interval = 1.0 / 30
 
     mutating func reset(to point: CGPoint, at time: Double) { samples = [(time, point)] }
 
@@ -71,7 +108,7 @@ struct CursorMotion {
         if let last = samples.last {
             let dt = time - last.t
             guard dt > 0.001 else { samples[samples.count - 1].p = point; return }
-            if dt < 0.12 { interval += 0.1 * (dt - interval) } else { samples = [(time - interval, last.p)] }
+            if dt >= 0.12 { samples = [(time - interval, last.p)] }
         }
         samples.append((time, point))
         if samples.count > 4 { samples.removeFirst() }

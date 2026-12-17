@@ -298,6 +298,30 @@ func glide(_ show: (inout CursorMotion, Double) -> CGPoint) -> (jerk: Double, ov
 let smooth = glide { $0.position(at: $1) }
 check(smooth.jerk < 3 && smooth.over < 1, "cursor contínuo a 60 Hz (solavanco \(String(format: "%.1f", smooth.jerk)), excesso \(String(format: "%.1f", smooth.over)) pt)")
 
+// Câmera e leitura no mesmo relógio: a leitura demora cada hora um tanto, o cursor não sente
+func synced(_ useClock: Bool) -> Double {
+    var m = CursorMotion(), clock = CameraClock(), k = 0, shown: [Double] = []
+    let extra = [0.004, 0, 0.011, 0.002, 0.014, 0.001, 0.006, 0.018, 0.003]
+    func truth(_ t: Double) -> Double { 300 * sin(2 * .pi * 0.6 * t) }
+    for f in 1..<240 {
+        let now = Double(f) / 60
+        while Double(k) / 30 + 0.065 + extra[k % 9] <= now {
+            let captured = Double(k) / 30, ready = captured + 0.065 + extra[k % 9]
+            let stamp = clock.stamp(captured: captured, ready: ready)
+            m.push(CGPoint(x: truth(captured), y: 0), at: useClock ? stamp : ready)
+            k += 1
+        }
+        shown.append(Double(m.position(at: now).x))
+    }
+    var sum = 0.0
+    for i in 62..<shown.count { let d = shown[i] - 2 * shown[i - 1] + shown[i - 2]; sum += d * d }
+    return (sum / Double(shown.count - 62)).squareRoot()
+}
+check(synced(true) * 2 < synced(false), "relógio da câmera suaviza a leitura irregular (\(String(format: "%.1f contra %.1f", synced(true), synced(false))))")
+var median = RunningMedian(start: 0.03)
+for k in 0..<40 { median.add(k % 8 == 0 ? 0.2 : 0.033) }
+check(median.value == 0.033, "engasgo isolado não altera a mediana")
+
 // Texto
 var lock = LineLock(y: 100, height: 20)
 check((0...40).allSatisfy { lock.y(for: 100 + 12 * sin(Double($0))) == 100 }, "seleção não sai da linha com a mão oscilando")

@@ -78,6 +78,8 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lastImage = 0.0
     private var compute = Compute.auto
     private var slow = false
+    /// Duração de quadro no ritmo cheio. Inválida quer dizer o padrão da câmera.
+    private var fullPace = CMTime.invalid
     private var reference: (buffer: CVPixelBuffer, hands: Int)?
 
     init(device: AVCaptureDevice, update: @escaping @MainActor (WorkerStatus) -> Void,
@@ -114,7 +116,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             slow = state.slow
             let allowed = device.activeFormat.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 15 && $0.maxFrameRate >= 15 }
             guard allowed, (try? device.lockForConfiguration()) != nil else { return }
-            device.activeVideoMinFrameDuration = slow ? CMTime(value: 1, timescale: 15) : .invalid
+            device.activeVideoMinFrameDuration = slow ? CMTime(value: 1, timescale: 15) : fullPace
             device.unlockForConfiguration()
         }
     }
@@ -166,7 +168,21 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             })
         }
         guard !cancelled else { return }
+        // Se a câmera faz 60 quadros por segundo, como a do iPhone, usa. Segura a trava até iniciar,
+        // porque a sessão trocaria o formato de volta.
+        let fast = device.formats.filter { format in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return (640...1920).contains(size.width) && size.width > size.height
+                && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 60 && $0.maxFrameRate >= 60 }
+        }.min { CMVideoFormatDescriptionGetDimensions($0.formatDescription).width < CMVideoFormatDescriptionGetDimensions($1.formatDescription).width }
+        let locked = fast != nil && (try? device.lockForConfiguration()) != nil
+        if locked, let fast {
+            device.activeFormat = fast
+            fullPace = CMTime(value: 1, timescale: 60)
+            device.activeVideoMinFrameDuration = fullPace
+        }
         session.startRunning()
+        if locked { device.unlockForConfiguration() }
         publish(session.isRunning ? .running : .failed("Não foi possível iniciar a captura."))
     }
 

@@ -32,6 +32,9 @@ final class LiveFeed: ObservableObject {
         var captureMs: Double?
         var visionMs = 0.0
         var size = CGSize.zero
+        /// Medianas, em milissegundos.
+        var cadence = 0.0
+        var delay = 0.0
     }
     @Published var now = Snapshot()
     /// Fora do estado publicado: a tela lê no ritmo dela, não no da câmera.
@@ -93,8 +96,10 @@ final class CameraService: ObservableObject {
     private var lastFrame: TimeInterval?
     private var handSeen: TimeInterval = 0
     private var lastShown: TimeInterval = 0
+    /// Um relógio por câmera, já começando com as medianas do último uso.
+    private var clocks: [String: CameraClock] = [:]
     @Published private var wantsGlobal = false
-    private var compute = Compute(rawValue: UserDefaults.standard.string(forKey: "compute") ?? "") ?? .auto
+    private var compute = Compute(rawValue: UserDefaults.standard.string(forKey: "compute2") ?? "") ?? .neural
     private var visionTimes: [Double] = []
     private var trustTimer: Timer?
     private var usageTime: TimeInterval = 0
@@ -187,7 +192,6 @@ final class CameraService: ObservableObject {
 
     private func started() {
         state = .running
-        calibrateOnce()
         if wantsGlobal {
             wantsGlobal = false
             enableGlobal()
@@ -256,6 +260,10 @@ final class CameraService: ObservableObject {
         paused = false
         guard state != .stopping else { return }
         generation = UUID()
+        for (id, clock) in clocks {
+            UserDefaults.standard.set([clock.delay.value, clock.interval.value], forKey: "clock.\(id)")
+        }
+        clocks = [:]
         selector = CameraSelector()
         live.now = LiveFeed.Snapshot()
         lastFrame = nil
@@ -435,19 +443,35 @@ final class CameraService: ObservableObject {
         measureUsage(now)
         guard leads else { return }
         armDeadline()
+        // Durante a medição a imagem é fixa: não há gesto a interpretar.
+        guard !measuring else { return }
+        var clock = clocks[frame.camera] ?? savedClock(frame.camera)
+        let ready = CACurrentMediaTime()
+        let captured = frame.captureDelay.map { frame.time - $0 } ?? frame.time
+        let stamp = clock.stamp(captured: captured, ready: ready)
+        clocks[frame.camera] = clock
         var events: [GestureEvent] = []
         if !paused {
-            events = engine.update(frame.hands, aspect: frame.aspect, source: frame.camera, at: frame.time)
+            events = engine.update(frame.hands, aspect: frame.aspect, source: frame.camera, at: captured)
             dispatch(events, at: frame.time)
             if global {
                 pointer.setResting(engine.pointer.mode != .point)
-                pointer.tick()
+                pointer.tick(at: stamp, interval: clock.interval.value)
             }
         }
         record(frame, events)
-        if windowOpen && !global { live.motion.push(live.now.cursor, at: CACurrentMediaTime()) }
-        if windowOpen && !measuring { show(frame) }
+        if windowOpen && !global {
+            live.motion.interval = clock.interval.value
+            live.motion.push(live.now.cursor, at: stamp)
+        }
+        if windowOpen { show(frame) }
         lastFrame = frame.time
+    }
+
+    private func savedClock(_ id: String) -> CameraClock {
+        guard let saved = UserDefaults.standard.array(forKey: "clock.\(id)") as? [Double], saved.count == 2,
+              (0.01...0.3).contains(saved[0]), (0.008...0.1).contains(saved[1]) else { return CameraClock() }
+        return CameraClock(delay: saved[0], interval: saved[1])
     }
 
     private func show(_ frame: CameraFrame) {
@@ -459,6 +483,8 @@ final class CameraService: ObservableObject {
         next.aspect = frame.aspect
         next.size = frame.size
         next.hands = frame.hands
+        next.cadence = (clocks[frame.camera]?.interval.value ?? 0) * 1000
+        next.delay = (clocks[frame.camera]?.delay.value ?? 0) * 1000
         next.camera = cameras.first { $0.id == frame.camera }?.name ?? ""
         next.mode = engine.pointer.mode
         next.helping = engine.helper.pinched
@@ -537,35 +563,25 @@ final class CameraService: ObservableObject {
 
     // MARK: Consumo
 
-    /// Na primeira vez em cada versão do macOS, mede e escolhe o processador. Leva meio minuto e não interrompe o uso.
-    private func calibrateOnce() {
-        let system = ProcessInfo.processInfo.operatingSystemVersionString
-        guard UserDefaults.standard.string(forKey: "measured3") != system else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(5))
-            guard state == .running, !measuring else { return }
-            measure()
-        }
-    }
-
     /// Roda o reconhecimento em cada processador por alguns segundos e fica com o mais econômico
     /// que não seja bem mais lento.
     func measure() {
         guard state == .running, !measuring else { return }
         measuring = true
+        let before = compute
         report = "Medindo… deixe uma mão à vista"
         Task {
             // Duas voltas intercaladas, para um pico passageiro do Mac não prejudicar um só.
             var total: [Compute: (cpu: Double, vision: Double, rounds: Double)] = [:]
             for _ in 0..<2 {
-                for option in Compute.allCases {
+                for option in Compute.allCases where state == .running {
                     compute = option
                     pace()
                     try? await Task.sleep(for: .seconds(1))
                     visionTimes = []
-                    let start = ProcessInfo.processInfo.systemUptime, before = Self.cpuSeconds()
+                    let start = ProcessInfo.processInfo.systemUptime, used = Self.cpuSeconds()
                     try? await Task.sleep(for: .seconds(2.5))
-                    let cpu = (Self.cpuSeconds() - before) / (ProcessInfo.processInfo.systemUptime - start) * 100
+                    let cpu = (Self.cpuSeconds() - used) / (ProcessInfo.processInfo.systemUptime - start) * 100
                     guard visionTimes.count > 10 else { continue }
                     let old = total[option] ?? (0, 0, 0)
                     total[option] = (old.cpu + cpu, old.vision + visionTimes.reduce(0, +) / Double(visionTimes.count), old.rounds + 1)
@@ -576,16 +592,18 @@ final class CameraService: ObservableObject {
             }
             let fastest = results.map { $0.vision }.min() ?? 0
             let best = results.filter { $0.vision <= fastest * 1.4 + 4 }.min { $0.cpu < $1.cpu }?.0 ?? .auto
-            compute = best
-            UserDefaults.standard.set(best.rawValue, forKey: "compute")
+            compute = state == .running && results.count == Compute.allCases.count ? best : before
             report = results.map { String(format: "\($0.0.rawValue): CPU %.0f%%, visão %.0f ms", $0.cpu, $0.vision) }
                 .joined(separator: "\n") + "\nEscolhido: \(best.rawValue)"
             measuring = false
             pace()
             // Uma medição cortada pela metade não conta.
-            guard state == .running, results.count >= 2 else { return }
+            guard state == .running, results.count == Compute.allCases.count else {
+                report = "A medição foi interrompida e não vale. Continua em \(before.rawValue)."
+                return
+            }
+            UserDefaults.standard.set(best.rawValue, forKey: "compute2")
             UserDefaults.standard.set(report, forKey: "report")
-            UserDefaults.standard.set(ProcessInfo.processInfo.operatingSystemVersionString, forKey: "measured3")
         }
     }
 
