@@ -19,6 +19,11 @@ struct IGestureApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     camera.stop()
                 }
+                // Coberta ou minimizada, a janela não precisa de imagem.
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+                    guard let window = note.object as? NSWindow, window.title == "iGesture" else { return }
+                    camera.windowOpen = window.occlusionState.contains(.visible)
+                }
         }
         .defaultSize(width: 1060, height: 760)
 

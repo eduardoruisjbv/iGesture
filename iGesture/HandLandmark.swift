@@ -40,6 +40,8 @@ struct HandPose {
     enum Finger { case out, folded, unsure }
 
     let side: Side?
+    /// Mão cortada pela borda ou mal vista fica abaixo de 0,5 e não inicia nada.
+    let quality: Double
     let points: [Joint: CGPoint]
     let palm: Double
     let center: CGPoint
@@ -72,6 +74,7 @@ struct HandPose {
             return .unsure
         }
         side = hand.side
+        quality = hand.quality
         points = p
         palm = size
         center = CGPoint(x: (i.x + m.x) / 2, y: (i.y + m.y) / 2)

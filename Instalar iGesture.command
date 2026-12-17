@@ -3,16 +3,23 @@
 cd "$(dirname "$0")" || exit 1
 mkdir -p DerivedData
 LOG="DerivedData/ultimo-build.log"
+# Compila fora de Documents, para o iCloud não ficar enviando arquivos temporários.
+OUT="$HOME/Library/Caches/iGesture-build"
+mkdir -p "$OUT"
+# Uma trava de mais de 10 minutos sobrou de uma execução interrompida.
+find "$OUT/lock" -maxdepth 0 -mmin +10 -exec rmdir {} \; 2>/dev/null
+mkdir "$OUT/lock" 2>/dev/null || { echo "O instalador já está rodando em outra janela."; exit 1; }
+trap 'rmdir "$OUT/lock"' EXIT
 : > "$LOG"
 fail() { echo; echo "PAROU: $1"; echo "Detalhes em $LOG"; exit 1; }
 
 echo "1/3 Testando a lógica dos gestos..."
-xcrun swiftc -swift-version 5 -module-cache-path "$PWD/DerivedData/ModuleCache.noindex" \
+xcrun swiftc -swift-version 5 -module-cache-path "$OUT/ModuleCache.noindex" \
   iGesture/HandLandmark.swift iGesture/GestureEngine.swift iGesture/CameraSelector.swift \
   iGesture/DisplayMap.swift iGesture/TargetTest.swift \
-  iGesture/SessionRecorder.swift Checks/main.swift -o DerivedData/GestureCheck >> "$LOG" 2>&1 \
+  iGesture/SessionRecorder.swift Checks/main.swift -o "$OUT/GestureCheck" >> "$LOG" 2>&1 \
   || { tail -20 "$LOG"; fail "a lógica não compilou"; }
-DerivedData/GestureCheck >> "$LOG" 2>&1 || { tail -30 "$LOG"; fail "um teste falhou"; }
+"$OUT/GestureCheck" >> "$LOG" 2>&1 || { tail -30 "$LOG"; fail "um teste falhou"; }
 
 # Com um certificado da Apple, a permissão de Acessibilidade sobrevive às recompilações.
 ID=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')
@@ -21,7 +28,7 @@ ID=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print 
 echo "2/3 Compilando o app..."
 build() {
   xcodebuild -project iGesture.xcodeproj -scheme iGesture -configuration Release \
-    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$PWD/DerivedData" \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT" \
     CODE_SIGN_IDENTITY="$1" build >> "$LOG" 2>&1
 }
 if ! build "$ID"; then
@@ -34,7 +41,7 @@ osascript -e 'tell application id "local.iGesture" to quit' >/dev/null 2>&1
 sleep 1
 APP="$HOME/Applications/iGesture.app"
 mkdir -p "$HOME/Applications"
-ditto "DerivedData/Build/Products/Release/iGesture.app" "$APP" >> "$LOG" 2>&1 || fail "não consegui instalar o app"
+ditto "$OUT/Build/Products/Release/iGesture.app" "$APP" >> "$LOG" 2>&1 || fail "não consegui instalar o app"
 codesign --verify --deep "$APP" >> "$LOG" 2>&1 || fail "a assinatura do app instalado não confere"
 open "$APP" || fail "o app não abriu"
 echo "BUILD_OK" | tee -a "$LOG"

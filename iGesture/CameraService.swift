@@ -70,6 +70,7 @@ final class CameraService: ObservableObject {
     private var activity: NSObjectProtocol?
     private var lastFrame: TimeInterval?
     private var handSeen: TimeInterval = 0
+    private var lastShown: TimeInterval = 0
     private var wantsGlobal = false
     private var usageTime: TimeInterval = 0
     private var usageCPU = 0.0
@@ -167,9 +168,11 @@ final class CameraService: ObservableObject {
     /// Só a câmera que comanda trabalha em todos os quadros. As outras vigiam, e sem mão todas descansam.
     private func pace() {
         let idle = ProcessInfo.processInfo.systemUptime - handSeen > 3
+        // Desligado, basta enxergar a palma: 10 leituras por segundo em vez de 30.
+        let full = engine.engaged ? 0 : 0.09
         for (id, worker) in workers {
             let lead = selector.active == nil || selector.active == id
-            worker.set(interval: idle ? 0.16 : (lead ? 0 : 0.18), preview: windowOpen && lead)
+            worker.set(interval: idle ? 0.16 : (lead ? full : 0.18), preview: windowOpen && lead)
         }
     }
 
@@ -357,6 +360,9 @@ final class CameraService: ObservableObject {
     }
 
     private func show(_ frame: CameraFrame) {
+        // O cursor precisa de todos os quadros; com o controle do Mac ligado, o painel não.
+        if global, let lastFrame, frame.time - lastShown < 0.1, lastFrame > 0 { return }
+        lastShown = frame.time
         var next = live.now
         if let image = frame.image { next.image = image }
         next.aspect = frame.aspect

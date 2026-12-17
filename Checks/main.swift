@@ -150,6 +150,15 @@ check(r.still(1, hand(two), hand(fist, x: 1.2, side: .left)).isEmpty, "mão fech
 _ = r.still(0.4, hand(fist), hand(two, x: 1.2, side: .left))
 check(travel(r.run(0.5) { [hand(fist), hand(two, x: 1.2 + 0.1 * $0, side: .left)] }).x > 100, "a outra mão assume o cursor")
 
+r = engagedRig()
+_ = r.still(0.2, hand(fist))
+let cropped = { (x: Double) -> Hand in
+    Hand(side: .right, landmarks: hand(two, x: x).landmarks.map { HandLandmark(joint: $0.joint, position: $0.position, confidence: 0.4) })
+}
+check(r.run(0.6) { [cropped(0.6 + 0.1 * $0)] }.isEmpty, "mão mal vista não começa a mover")
+r = engagedRig()
+check(r.still(11, hand(two)) == [.disengaged], "mão parada por 10 s desliga sozinha")
+
 // Câmeras
 r = engagedRig()
 r.source = "iphone"

@@ -83,6 +83,8 @@ struct PointerEngine {
     static let palmHold = 0.6
     static let dropButtonAfter = 0.2
     static let disengageAfter = 1.5
+    static let restAfter = 10.0
+    static let clearView = 0.5
     private static let knuckles: [Joint] = [.indexMCP, .middleMCP]
     private static let pointers: [Joint] = [.indexMCP, .middleMCP, .indexPIP, .middlePIP]
 
@@ -106,11 +108,29 @@ struct PointerEngine {
     private var closeFrames = 0, openFrames = 0, rightFrames = 0, threeFrames = 0
     private var lastUp: TimeInterval?
     private var clickCount = 0
+    private var lastActive: TimeInterval = 0
 
     /// Outra mão ou outra câmera: continua o estado, mas não compara posições.
     mutating func restartMotion() { motion = HandMotion() }
 
+    /// Mão esquecida na frente da câmera desliga sozinha depois de 10 s sem uso.
     mutating func update(_ pose: HandPose?, at time: TimeInterval) -> [GestureEvent] {
+        var events = read(pose, at: time)
+        let active = pressed || events.contains {
+            if case .move(let dx, let dy) = $0 { return hypot(dx, dy) > 1.5 }
+            return true
+        }
+        if active { lastActive = time }
+        if engaged && time - lastActive > Self.restAfter {
+            engaged = false
+            pointing = false
+            mode = .hold
+            events.append(.disengaged)
+        }
+        return events
+    }
+
+    private mutating func read(_ pose: HandPose?, at time: TimeInterval) -> [GestureEvent] {
         guard let pose else { return missing(at: time) }
         lastSeen = time
         let (dx, dy, speed) = motion.step(pose, at: time, joints: pressed ? Self.knuckles : Self.pointers)
@@ -118,13 +138,14 @@ struct PointerEngine {
         pinchDistance = left
 
         if pressed { return whilePressed(left: left, dx: dx, dy: dy, speed: speed, at: time) }
-        if pose.isPalm { return whilePalm(speed: speed, at: time) }
+        let clear = pose.quality >= Self.clearView
+        if pose.isPalm && clear { return whilePalm(speed: speed, at: time) }
         palmSince = nil
         palmLatched = false
         palmProgress = 0
         guard engaged else { mode = .hold; return [] }
 
-        threeFrames = pose.isThree ? threeFrames + 1 : 0
+        threeFrames = pose.isThree && clear ? threeFrames + 1 : 0
         if threeFrames >= 4 || (mode == .scroll && pose.isThree) {
             pointing = false
             mode = .scroll
@@ -134,7 +155,7 @@ struct PointerEngine {
         if mode == .scroll { mode = .hold }
 
         // Entra com dois dedos claros. Depois tolera leitura ruim e só sai quando o indicador dobra.
-        pointFrames = pose.isPointing ? pointFrames + 1 : 0
+        pointFrames = pose.isPointing && clear ? pointFrames + 1 : 0
         foldFrames = pose.index == .folded ? foldFrames + 1 : 0
         if pointFrames >= 2 { pointing = true }
         if foldFrames >= 2 { pointing = false }
@@ -151,7 +172,7 @@ struct PointerEngine {
         if let left {
             if left > settings.pinchExit { leftArmed = true }
             let closer = left <= (right ?? 9) + 0.1
-            closeFrames = leftArmed && pose.index != .folded && left < settings.pinchEnter && closer ? closeFrames + 1 : 0
+            closeFrames = leftArmed && pose.index != .folded && left < settings.pinchEnter && closer && clear ? closeFrames + 1 : 0
         }
         if closeFrames >= 2 {
             closeFrames = 0
@@ -172,7 +193,7 @@ struct PointerEngine {
         if let right {
             if pose.middle == .folded { rightArmed = false } else if right > settings.pinchExit { rightArmed = true }
             let closer = right + 0.1 < (left ?? 9)
-            rightFrames = rightArmed && pose.index == .out && right < settings.pinchEnter && closer ? rightFrames + 1 : 0
+            rightFrames = rightArmed && clear && pose.index == .out && right < settings.pinchEnter && closer ? rightFrames + 1 : 0
         }
         if rightFrames >= 3 {
             rightFrames = 0
@@ -282,7 +303,7 @@ struct HelperEngine {
         guard pinched else {
             // Exige os outros dedos abertos, para uma mão apoiada na mesa não virar comando.
             if gap > settings.pinchExit { armed = true }
-            let clear = pose.middle == .out && pose.ring == .out
+            let clear = pose.quality >= PointerEngine.clearView && pose.middle == .out && pose.ring == .out
             closeFrames = armed && clear && gap < settings.pinchEnter ? closeFrames + 1 : 0
             if closeFrames >= 3 {
                 pinched = true

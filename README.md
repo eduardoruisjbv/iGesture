@@ -40,6 +40,7 @@ O iPhone aparece pela Câmera de Continuidade. O iPad não é oferecido pela App
 
 - O controle do Mac começa desligado, nunca é salvo e depende de Acessibilidade.
 - Mão perdida por 0,2 s: solta o botão. Por 1,5 s: desliga os gestos, e é preciso mostrar a palma de novo. O controle continua autorizado até Esc ou Desligar.
+- Mão parada por 10 s: desliga os gestos. Mão cortada pela borda ou mal vista não inicia nada.
 - Câmera travada por 0,5 s: solta o botão e desliga os gestos.
 
 ## Gravações
@@ -49,7 +50,7 @@ O iPhone aparece pela Câmera de Continuidade. O iPad não é oferecido pela App
 Para repassar uma gravação pelo motor atual, depois de rodar o teste uma vez:
 
 ```sh
-DerivedData/GestureCheck "$HOME/Library/Application Support/iGesture/gravacao_DATA.jsonl"
+"$HOME/Library/Caches/iGesture-build/GestureCheck" "$HOME/Library/Application Support/iGesture/gravacao_DATA.jsonl"
 ```
 
 ## Pendente
