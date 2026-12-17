@@ -1,0 +1,64 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.24700,0.63500,1.00000,1.00000",
+      "srgb:0.09000,0.27500,0.84700,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "name": "Mao",
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Hand.svg",
+          "name": "Hand"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Cursor",
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Cursor.svg",
+          "name": "Cursor",
+          "opacity": 0.55
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.3
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.6
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

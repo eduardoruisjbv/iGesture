@@ -38,3 +38,22 @@ struct DisplayMap: Equatable {
 
     var bounds: CGRect { screens.dropFirst().reduce(screens.first?.frame ?? .zero) { $0.union($1.frame) } }
 }
+
+/// Selecionar texto com a mão no ar: o cursor corre solto na horizontal e só troca de linha
+/// quando o movimento vertical passa de 70% da altura dela.
+struct LineLock {
+    let height: Double
+    private let start: Double
+    private var line = 0.0
+
+    init(y: Double, height: Double) {
+        start = y
+        self.height = min(max(height, 10), 80)
+    }
+
+    mutating func y(for raw: Double) -> Double {
+        let offset = (raw - start) / height - line
+        if abs(offset) > 0.7 { line += offset.rounded() }
+        return start + line * height
+    }
+}

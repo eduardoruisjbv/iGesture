@@ -104,7 +104,9 @@ As metas numéricas só devem ser fixadas depois de uma medição de referência
 
 ## Estado atual
 
-- Branch `controle-v2`: motor de gestos refeito, ponteiro relativo em todos os monitores, teste de alvos e gravação de pontos.
-- Lógica verificada com mão sintética em `Checks/main.swift`.
-- Falta validação física: enquadramento, limiares, conforto e atraso.
-- Próximo gate: repassar gravações reais e ajustar os limiares antes de criar novos gestos.
+- App de barra de menus com boas-vindas, Ajustes nativos, ícone do Icon Composer e cursor próprio.
+- Janela de desenvolvimento só por `open igesture://dev`.
+- Duas mãos, várias câmeras, vários monitores, trava contra tremor e encaixe em botões.
+- Lógica verificada com mãos sintéticas em `Checks/main.swift`.
+- Zoom com duas mãos, mostrar a mesa, magnetismo de texto e sliders, tutorial interativo.
+- Próximos: inércia na rolagem, app de câmera para iPad, AirPods como sensor de direção da cabeça.

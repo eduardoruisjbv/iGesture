@@ -29,12 +29,14 @@ final class LiveFeed: ObservableObject {
         var fps = 0.0
         var captureMs: Double?
         var visionMs = 0.0
+        var size = CGSize.zero
     }
     @Published var now = Snapshot()
 }
 
 @MainActor
 final class CameraService: ObservableObject {
+    static let shared = CameraService()
     @Published private(set) var state: CameraState = .idle
     @Published private(set) var cameras: [CameraInfo] = []
     @Published private(set) var enabled: Set<String> = []
@@ -47,15 +49,31 @@ final class CameraService: ObservableObject {
     @Published private(set) var test: TargetTest?
     @Published private(set) var displays = DisplayMap()
     @Published private(set) var usage = ""
+    @Published private(set) var cameraAllowed = false
+    @Published private(set) var controlAllowed = false
+    @Published private(set) var report = UserDefaults.standard.string(forKey: "report") ?? ""
+    @Published private(set) var measuring = false
+    @Published var magnet = UserDefaults.standard.object(forKey: "magnet") as? Bool ?? true {
+        didSet {
+            pointer.magnet = magnet
+            UserDefaults.standard.set(magnet, forKey: "magnet")
+        }
+    }
+    /// Ligado ou a caminho disso: é o que o interruptor mostra.
+    var on: Bool { global || wantsGlobal }
+    var ready: Bool { cameraAllowed && controlAllowed }
     @Published var settings: GestureSettings {
         didSet {
             engine.settings = settings
             UserDefaults.standard.set(settings.sensitivity, forKey: "sensitivity")
             UserDefaults.standard.set(settings.pinchEnter, forKey: "pinchEnter")
+            UserDefaults.standard.set(settings.steadiness, forKey: "steadiness")
         }
     }
     let live = LiveFeed()
     var area = CGSize(width: 600, height: 400)
+    /// O tutorial acompanha os gestos por aqui.
+    var onEvent: ((GestureEvent) -> Void)?
     /// Sem janela aberta não há imagem nem redesenho: sobra só o reconhecimento.
     var windowOpen = false { didSet { pace() } }
 
@@ -71,10 +89,13 @@ final class CameraService: ObservableObject {
     private var lastFrame: TimeInterval?
     private var handSeen: TimeInterval = 0
     private var lastShown: TimeInterval = 0
-    private var wantsGlobal = false
+    @Published private var wantsGlobal = false
+    private var compute = Compute(rawValue: UserDefaults.standard.string(forKey: "compute") ?? "") ?? .auto
+    private var visionTimes: [Double] = []
     private var trustTimer: Timer?
     private var usageTime: TimeInterval = 0
     private var usageCPU = 0.0
+    private var hiddenUsage = ""
     private let timeout: TimeInterval = 0.5
 
     init() {
@@ -82,8 +103,10 @@ final class CameraService: ObservableObject {
         let defaults = UserDefaults.standard
         if let value = defaults.object(forKey: "sensitivity") as? Double { saved.sensitivity = value }
         if let value = defaults.object(forKey: "pinchEnter") as? Double { saved.pinchEnter = value }
+        if let value = defaults.object(forKey: "steadiness") as? Double { saved.steadiness = value }
         settings = saved
         engine.settings = saved
+        pointer.magnet = magnet
         displays = pointer.displays
         refreshCameras()
         let center = NotificationCenter.default
@@ -160,6 +183,7 @@ final class CameraService: ObservableObject {
 
     private func started() {
         state = .running
+        calibrateOnce()
         if wantsGlobal {
             wantsGlobal = false
             enableGlobal()
@@ -173,7 +197,12 @@ final class CameraService: ObservableObject {
         let full = engine.engaged ? 0 : 0.09
         for (id, worker) in workers {
             let lead = selector.active == nil || selector.active == id
-            worker.set(interval: idle ? 0.16 : (lead ? full : 0.18), preview: windowOpen && lead)
+            if measuring {
+                worker.set(interval: 0, preview: false, slow: false, compute: compute)
+            } else {
+                worker.set(interval: idle ? 0.16 : (lead ? full : 0.18), preview: windowOpen && lead,
+                           slow: idle || !engine.engaged, compute: compute)
+            }
         }
     }
 
@@ -213,7 +242,7 @@ final class CameraService: ObservableObject {
     func stop() { finish(with: .idle) }
 
     private func finish(with finalState: CameraState) {
-        wantsGlobal = false
+        if wantsGlobal { wantsGlobal = false }
         disableGlobal()
         stopRecording()
         deadline?.invalidate()
@@ -250,6 +279,26 @@ final class CameraService: ObservableObject {
 
     func resume() { paused = false }
 
+    /// Esc: solta tudo na hora. A palma aberta retoma.
+    func letGo() { dispatch(engine.reset(), at: ProcessInfo.processInfo.systemUptime) }
+
+    func refreshPermissions() {
+        let camera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        if camera != cameraAllowed { cameraAllowed = camera }
+        if pointer.trusted != controlAllowed { controlAllowed = pointer.trusted }
+    }
+
+    func askForCamera() {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined else {
+            return SystemSettings.open("Privacy_Camera")
+        }
+        AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshPermissions() }
+        }
+    }
+
+    func askForControl() { pointer.askForTrust() }
+
     /// Liga câmera e controle de uma vez, para usar pela barra de menus.
     func startControl() {
         paused = false
@@ -259,6 +308,15 @@ final class CameraService: ObservableObject {
         case .starting, .requesting: wantsGlobal = true
         default: break
         }
+    }
+
+    /// Câmera e gestos ligados, sem nenhum efeito fora da janela.
+    func startPractice() {
+        if global { disableGlobal() }
+        paused = false
+        test = nil
+        live.now.cursor = CGPoint(x: 280, y: 250)
+        start()
     }
 
     /// Desliga o controle do Mac, solta o botão e devolve o mouse.
@@ -281,7 +339,7 @@ final class CameraService: ObservableObject {
             return
         }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { self?.pause() }
+            if event.keyCode == 53 { self?.letGo() }
         }
         guard escapeMonitor != nil else {
             notice = "Esc indisponível. O controle do Mac continua desligado."
@@ -365,6 +423,7 @@ final class CameraService: ObservableObject {
         guard state == .running else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if !frame.hands.isEmpty { handSeen = now }
+        if measuring { visionTimes.append(frame.visionTime * 1000) }
         let quality = frame.hands.map(\.quality).max() ?? 0
         let leads = selector.report(frame.camera, quality: quality, hasHand: !frame.hands.isEmpty,
                                     pressed: engine.pressed, at: frame.time)
@@ -379,7 +438,7 @@ final class CameraService: ObservableObject {
             if global { pointer.setResting(engine.pointer.mode != .point) }
         }
         record(frame, events)
-        if windowOpen { show(frame) }
+        if windowOpen && !measuring { show(frame) }
         lastFrame = frame.time
     }
 
@@ -390,6 +449,7 @@ final class CameraService: ObservableObject {
         var next = live.now
         if let image = frame.image { next.image = image }
         next.aspect = frame.aspect
+        next.size = frame.size
         next.hands = frame.hands
         next.camera = cameras.first { $0.id == frame.camera }?.name ?? ""
         next.mode = engine.pointer.mode
@@ -423,8 +483,10 @@ final class CameraService: ObservableObject {
             case .down(let count): live.now.pressed = true; lastAction = count == 2 ? "Clique duplo" : "Clique"
             case .up: live.now.pressed = false
             case .rightClick: lastAction = "Clique direito"
-            case .move, .scroll: break
+            case .showDesktop: lastAction = "Mostrar a mesa"
+            case .move, .scroll, .zoom: break
             }
+            onEvent?(event)
             if global {
                 guard pointer.send(event) else {
                     disableGlobal()
@@ -465,15 +527,65 @@ final class CameraService: ObservableObject {
 
     // MARK: Consumo
 
-    private func measureUsage(_ now: TimeInterval) {
-        guard now - usageTime > 3 else { return }
+    /// Na primeira vez em cada versão do macOS, mede e escolhe o processador. Leva meio minuto e não interrompe o uso.
+    private func calibrateOnce() {
+        let system = ProcessInfo.processInfo.operatingSystemVersionString
+        guard UserDefaults.standard.string(forKey: "measuredOn") != system else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard state == .running, !measuring else { return }
+            measure()
+        }
+    }
+
+    /// Roda o reconhecimento em cada processador por alguns segundos e fica com o mais econômico
+    /// que não seja bem mais lento.
+    func measure() {
+        guard state == .running, !measuring else { return }
+        measuring = true
+        report = "Medindo…"
+        Task {
+            var results: [(Compute, cpu: Double, vision: Double)] = []
+            for option in Compute.allCases {
+                compute = option
+                pace()
+                try? await Task.sleep(for: .seconds(2))
+                visionTimes = []
+                let start = ProcessInfo.processInfo.systemUptime, before = Self.cpuSeconds()
+                try? await Task.sleep(for: .seconds(5))
+                let cpu = (Self.cpuSeconds() - before) / (ProcessInfo.processInfo.systemUptime - start) * 100
+                guard visionTimes.count > 10 else { continue }
+                results.append((option, cpu, visionTimes.reduce(0, +) / Double(visionTimes.count)))
+            }
+            let fastest = results.map { $0.vision }.min() ?? 0
+            let best = results.filter { $0.vision <= fastest * 1.4 + 4 }.min { $0.cpu < $1.cpu }?.0 ?? .auto
+            compute = best
+            UserDefaults.standard.set(best.rawValue, forKey: "compute")
+            report = results.map { String(format: "\($0.0.rawValue): CPU %.0f%%, visão %.0f ms", $0.cpu, $0.vision) }
+                .joined(separator: "\n") + "\nEscolhido: \(best.rawValue)"
+            measuring = false
+            pace()
+            // Uma medição cortada pela metade não conta.
+            guard state == .running, results.count >= 2 else { return }
+            UserDefaults.standard.set(report, forKey: "report")
+            UserDefaults.standard.set(ProcessInfo.processInfo.operatingSystemVersionString, forKey: "measuredOn")
+        }
+    }
+
+    private static func cpuSeconds() -> Double {
         var info = rusage()
         getrusage(RUSAGE_SELF, &info)
-        let cpu = Double(info.ru_utime.tv_sec + info.ru_stime.tv_sec)
+        return Double(info.ru_utime.tv_sec + info.ru_stime.tv_sec)
             + Double(info.ru_utime.tv_usec + info.ru_stime.tv_usec) / 1_000_000
+    }
+
+    private func measureUsage(_ now: TimeInterval) {
+        guard now - usageTime > 3 else { return }
+        let cpu = Self.cpuSeconds()
         if usageTime > 0 {
             let share = (cpu - usageCPU) / (now - usageTime) * 100
-            usage = String(format: "CPU %.0f%% de um núcleo · memória %.0f MB", share, Self.memoryMB())
+            let text = String(format: "CPU %.0f%% de um núcleo · memória %.0f MB", share, Self.memoryMB())
+            if windowOpen { usage = (hiddenUsage.isEmpty ? "" : "sem janela: \(hiddenUsage) | ") + text } else { hiddenUsage = text }
         }
         usageTime = now
         usageCPU = cpu

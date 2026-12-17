@@ -38,6 +38,7 @@ struct ContentView: View {
                 }
                 .frame(width: 270)
             }
+            if !camera.report.isEmpty { Text(camera.report).font(.callout.monospacedDigit()) }
             if let notice = camera.notice {
                 Text(notice).font(.callout).foregroundStyle(.orange)
             }
@@ -113,6 +114,9 @@ struct ContentView: View {
                 Button("Fechar teste") { camera.closeTest() }
             }
             Spacer()
+            Button("Mostrar a mesa") { PointerOutput.showDesktop() }
+            Button(camera.measuring ? "Medindo…" : "Medir desempenho") { camera.measure() }
+                .disabled(camera.state != .running || camera.measuring)
             Text(camera.usage).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             if camera.global {
                 Button("Desligar controle do Mac") { camera.disableGlobal() }.tint(.orange)
@@ -241,6 +245,7 @@ private struct CameraPanel: View {
         let capture = live.now.captureMs.map { String(format: "%.0f", $0) } ?? "?"
         return live.now.camera + String(format: "\n%.0f quadros/s · mãos: %d · pinça ", live.now.fps, live.now.hands.count) + pinch
             + "\natraso: câmera \(capture) ms" + String(format: " + visão %.0f ms", live.now.visionMs)
+            + String(format: "\nimagem: %.0f × %.0f", live.now.size.width, live.now.size.height)
     }
 }
 

@@ -10,10 +10,15 @@ enum GestureEvent: Equatable {
     case down(count: Int), up, rightClick
     /// Positivo quando a mão sobe.
     case scroll(Double)
+    /// Logaritmo da razão entre distâncias: positivo quando as mãos se afastam.
+    case zoom(Double)
+    case showDesktop
 }
 
 struct GestureSettings: Equatable {
     var sensitivity = 1.0
+    /// 0 desliga a trava contra tremor. 1 é o padrão.
+    var steadiness = 1.0
     /// Distância polegar-dedo, em larguras de palma, que conta como pinça.
     var pinchEnter = 0.32
     var pinchExit: Double { pinchEnter + 0.18 }
@@ -21,7 +26,7 @@ struct GestureSettings: Equatable {
 
 /// Suaviza muito quando a mão está lenta e pouco quando está rápida.
 struct OneEuroFilter {
-    private let minCutoff = 1.2, beta = 2.0
+    private let minCutoff = 0.9, beta = 2.0
     private var value: CGPoint?
     private var speed = 0.0
 
@@ -35,6 +40,39 @@ struct OneEuroFilter {
         let next = CGPoint(x: last.x + a * (raw.x - last.x), y: last.y + a * (raw.y - last.y))
         value = next
         return next
+    }
+}
+
+/// Prende o cursor quando a mão para. O tremor vai e volta, então a soma dele não sai do lugar.
+/// Só um deslocamento de verdade solta a trava, e sem salto.
+struct SteadyLock {
+    private(set) var locked = false
+    private var velocity = CGPoint.zero
+    private var offset = CGPoint.zero
+    private var calm = 0.0
+
+    mutating func filter(_ dx: Double, _ dy: Double, dt: Double, strength: Double) -> (Double, Double) {
+        guard strength > 0, dt > 0 else { return (dx, dy) }
+        if locked {
+            let keep = exp(-dt / 0.6)
+            offset = CGPoint(x: offset.x * keep + dx, y: offset.y * keep + dy)
+            let far = Double(hypot(offset.x, offset.y)), radius = 0.035 * strength
+            guard far > radius else { return (0, 0) }
+            locked = false
+            calm = 0
+            velocity = CGPoint(x: dx / dt, y: dy / dt)
+            let rest = (far - radius) / far
+            return (Double(offset.x) * rest, Double(offset.y) * rest)
+        }
+        let a = 1 - exp(-dt / 0.12)
+        velocity = CGPoint(x: velocity.x + a * (dx / dt - velocity.x), y: velocity.y + a * (dy / dt - velocity.y))
+        calm = hypot(velocity.x, velocity.y) < 0.2 * strength ? calm + dt : 0
+        if calm > 0.12 {
+            locked = true
+            offset = .zero
+            return (0, 0)
+        }
+        return (dx, dy)
     }
 }
 
@@ -96,6 +134,7 @@ struct PointerEngine {
     private(set) var pinchDistance: Double?
 
     private var motion = HandMotion()
+    private var steady = SteadyLock()
     private var pointing = false
     private var pointFrames = 0, foldFrames = 0
     private var dragging = false
@@ -109,6 +148,13 @@ struct PointerEngine {
     private var lastUp: TimeInterval?
     private var clickCount = 0
     private var lastActive: TimeInterval = 0
+
+    /// A palma em uso virou outro gesto: só volta a contar depois que ela fechar.
+    mutating func latchPalm() {
+        palmLatched = true
+        palmSince = nil
+        palmProgress = 0
+    }
 
     /// Outra mão ou outra câmera: continua o estado, mas não compara posições.
     mutating func restartMotion() { motion = HandMotion() }
@@ -205,12 +251,14 @@ struct PointerEngine {
         mode = .point
         let nearest = min(left ?? 1, right ?? 1)
         let closing = min(max((nearest - settings.pinchEnter) / 0.3, 0.1), 1)
-        return move(dx * closing, dy * closing, speed)
+        return move(dx * closing, dy * closing, speed * closing)
     }
 
-    private func move(_ dx: Double, _ dy: Double, _ speed: Double) -> [GestureEvent] {
+    private mutating func move(_ rawX: Double, _ rawY: Double, _ speed: Double) -> [GestureEvent] {
+        let length = hypot(rawX, rawY)
+        let (dx, dy) = steady.filter(rawX, rawY, dt: speed > 0 ? length / speed : 1.0 / 30, strength: settings.steadiness)
         let t = min(max((speed - 0.5) / 5.5, 0), 1)
-        let gain = (350 + 1050 * t * t * (3 - 2 * t)) * settings.sensitivity
+        let gain = (320 + 1080 * t * t * (3 - 2 * t)) * settings.sensitivity
         guard hypot(dx, dy) * gain > 0.05 else { return [] }
         return [.move(dx: dx * gain, dy: dy * gain)]
     }
@@ -284,6 +332,9 @@ struct PointerEngine {
 struct HelperEngine {
     var settings = GestureSettings()
     private(set) var pinched = false
+    /// Mão aberta com o polegar livre, prestes a pinçar.
+    var poised: Bool { armed && clear && !pinched }
+    private var clear = false
     private var motion = HandMotion()
     private var armed = false
     private var closeFrames = 0, openFrames = 0
@@ -303,7 +354,7 @@ struct HelperEngine {
         guard pinched else {
             // Exige os outros dedos abertos, para uma mão apoiada na mesa não virar comando.
             if gap > settings.pinchExit { armed = true }
-            let clear = pose.quality >= PointerEngine.clearView && pose.middle == .out && pose.ring == .out
+            clear = pose.quality >= PointerEngine.clearView && pose.middle == .out && pose.ring == .out
             closeFrames = armed && clear && gap < settings.pinchEnter ? closeFrames + 1 : 0
             if closeFrames >= 3 {
                 pinched = true
@@ -327,6 +378,9 @@ struct HelperEngine {
         return scrolling && abs(amount) >= 0.5 ? [.scroll(amount)] : []
     }
 
+    /// A pinça já serviu para o zoom: abrir a mão não vira clique direito.
+    mutating func consume() { scrolling = true }
+
     init(settings: GestureSettings = GestureSettings()) { self.settings = settings }
 }
 
@@ -342,7 +396,12 @@ struct GestureEngine {
     private var side: Side?
     private var seen: TimeInterval = 0
     private var takeover = 0
+    private var pendingDown: (event: GestureEvent, time: TimeInterval)?
+    private var span: Double?
+    private var palmsSince: TimeInterval?
+    private var palmsLatched = false
 
+    var zooming: Bool { span != nil }
     var engaged: Bool { pointer.engaged }
     var pressed: Bool { pointer.pressed }
 
@@ -374,14 +433,80 @@ struct GestureEngine {
             side = pose.side ?? side
             seen = time
         }
-        var events = pointer.update(pose, at: time)
         let other = poses.indices.first { $0 != main }.map { poses[$0] }
-        if pointer.engaged && !pointer.pressed && main != nil {
-            events += helper.update(other, at: time)
+        let bothPalms = pointer.engaged && !pointer.pressed && pose?.isPalm == true && other?.isPalm == true
+        if bothPalms { pointer.latchPalm() }
+        var events = pointer.update(pose, at: time)
+        if let desktop = palms(bothPalms, at: time) { events.append(desktop) }
+
+        let wasZooming = zooming
+        if pointer.engaged && main != nil {
+            let extra = helper.update(other, at: time)
+            // Com o botão pressionado a outra mão só serve para o zoom.
+            if !pointer.pressed && !wasZooming { events += extra }
         } else {
             helper = HelperEngine(settings: settings)
         }
-        return events
+        return zoom(events, pose, other, at: time)
+    }
+
+    /// Duas palmas abertas por meio segundo: mostra a mesa. Repetir traz as janelas de volta.
+    private mutating func palms(_ both: Bool, at time: TimeInterval) -> GestureEvent? {
+        guard both else {
+            palmsSince = nil
+            palmsLatched = false
+            return nil
+        }
+        let since = palmsSince ?? time
+        palmsSince = since
+        guard !palmsLatched, time - since >= 0.5 else { return nil }
+        palmsLatched = true
+        return .showDesktop
+    }
+
+    /// As duas mãos em pinça: afastar amplia, aproximar reduz.
+    /// Se a outra mão está pronta para pinçar, o clique espera um instante para não sair junto.
+    private mutating func zoom(_ events: [GestureEvent], _ pose: HandPose?, _ other: HandPose?,
+                               at time: TimeInterval) -> [GestureEvent] {
+        if let last = span {
+            guard pointer.pressed, helper.pinched, let pose, let other else {
+                if !pointer.pressed || !helper.pinched { span = nil }
+                return events.filter { $0 == .disengaged }
+            }
+            let now = Self.distance(pose, other)
+            span = last + 0.5 * (now - last)
+            let amount = log((last + 0.5 * (now - last)) / last)
+            return abs(amount) < 0.0005 ? [] : [.zoom(amount)]
+        }
+        if pointer.pressed, helper.pinched, let pose, let other, !events.contains(.up) {
+            let started = pendingDown != nil || events.contains { if case .down = $0 { return true }; return false }
+            pendingDown = nil
+            helper.consume()
+            span = Self.distance(pose, other)
+            // Se o clique já saiu, solta antes de ampliar.
+            return started ? [] : [.up]
+        }
+        var out: [GestureEvent] = []
+        for event in events {
+            if case .down = event, helper.poised {
+                pendingDown = (event, time)
+                continue
+            }
+            if let pending = pendingDown {
+                out.append(pending.event)
+                pendingDown = nil
+            }
+            out.append(event)
+        }
+        if let pending = pendingDown, time - pending.time > 0.15 || !pointer.pressed {
+            out.append(pending.event)
+            pendingDown = nil
+        }
+        return out
+    }
+
+    private static func distance(_ a: HandPose, _ b: HandPose) -> Double {
+        max(hypot(a.center.x - b.center.x, a.center.y - b.center.y) / ((a.palm + b.palm) / 2), 0.2)
     }
 
     private func pick(_ poses: [HandPose], at time: TimeInterval) -> Int? {
@@ -401,7 +526,7 @@ struct GestureEngine {
     /// Solta o que estiver pressionado e volta ao estado desligado.
     mutating func reset() -> [GestureEvent] {
         var events: [GestureEvent] = []
-        if pointer.pressed { events.append(.up) }
+        if pointer.pressed && pendingDown == nil && span == nil { events.append(.up) }
         if pointer.engaged { events.append(.disengaged) }
         let keep = settings
         self = GestureEngine()

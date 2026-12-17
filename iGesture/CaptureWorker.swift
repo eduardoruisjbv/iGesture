@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreML
 import Vision
 import os
 
@@ -10,8 +11,21 @@ struct CameraFrame {
     let captureDelay: Double?
     let visionTime: Double
     let aspect: Double
+    let size: CGSize
     let hands: [Hand]
     let image: CGImage?
+}
+
+/// Onde o reconhecimento roda. A medição escolhe o melhor para este Mac.
+enum Compute: String, CaseIterable {
+    case auto = "Automático", neural = "Neural Engine", gpu = "GPU", cpu = "CPU"
+
+    func matches(_ device: MLComputeDevice) -> Bool {
+        switch (self, device) {
+        case (.neural, .neuralEngine), (.gpu, .gpu), (.cpu, .cpu): return true
+        default: return false
+        }
+    }
 }
 
 enum WorkerStatus: Equatable { case running, failed(String) }
@@ -23,6 +37,9 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         /// Intervalo mínimo entre reconhecimentos. Zero usa todos os quadros.
         var interval = 0.0
         var preview = false
+        /// Câmera a 15 quadros por segundo enquanto só espera a palma.
+        var slow = false
+        var compute = Compute.auto
     }
 
     private static let names: [VNHumanHandPoseObservation.JointName: Joint] = [
@@ -48,6 +65,8 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var observers: [NSObjectProtocol] = []
     private var lastRun = 0.0
     private var lastImage = 0.0
+    private var compute = Compute.auto
+    private var slow = false
 
     init(device: AVCaptureDevice, update: @escaping @MainActor (WorkerStatus) -> Void,
          deliver: @escaping @MainActor (CameraFrame) -> Void) {
@@ -60,10 +79,30 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         request.maximumHandCount = 2
     }
 
-    func set(interval: Double, preview: Bool) {
+    func set(interval: Double, preview: Bool, slow: Bool, compute: Compute) {
         control.withLock {
             $0.interval = interval
             $0.preview = preview
+            $0.slow = slow
+            $0.compute = compute
+        }
+    }
+
+    private func apply(_ state: Control) {
+        if state.compute != compute {
+            compute = state.compute
+            if let stages = try? request.supportedComputeStageDevices {
+                for (stage, devices) in stages {
+                    request.setComputeDevice(devices.first { compute.matches($0) }, for: stage)
+                }
+            }
+        }
+        if state.slow != slow {
+            slow = state.slow
+            let allowed = device.activeFormat.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 15 && $0.maxFrameRate >= 15 }
+            guard allowed, (try? device.lockForConfiguration()) != nil else { return }
+            device.activeVideoMinFrameDuration = slow ? CMTime(value: 1, timescale: 15) : .invalid
+            device.unlockForConfiguration()
         }
     }
 
@@ -126,6 +165,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
               let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               deliverySlot.wait(timeout: .now()) == .success else { return }
         lastRun = time
+        apply(state)
         let captured = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         let delay = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - captured
         var hands: [Hand] = []
@@ -149,7 +189,8 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             context = nil
         }
         let frame = CameraFrame(camera: id, time: time, captureDelay: (0..<1).contains(delay) ? delay : nil,
-                                visionTime: visionTime, aspect: Double(width) / Double(height), hands: hands, image: image)
+                                visionTime: visionTime, aspect: Double(width) / Double(height),
+                                size: CGSize(width: width, height: height), hands: hands, image: image)
         DispatchQueue.main.async {
             self.deliver(frame)
             self.deliverySlot.signal()

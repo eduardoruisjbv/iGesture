@@ -41,10 +41,20 @@ osascript -e 'tell application id "local.iGesture" to quit' >/dev/null 2>&1
 sleep 1
 APP="$HOME/Applications/iGesture.app"
 mkdir -p "$HOME/Applications"
+# Troca o app inteiro e avisa o macOS, para o ícone novo aparecer na hora.
+rm -rf "$APP"
 ditto "$OUT/Build/Products/Release/iGesture.app" "$APP" >> "$LOG" 2>&1 || fail "não consegui instalar o app"
 codesign --verify --deep "$APP" >> "$LOG" 2>&1 || fail "a assinatura do app instalado não confere"
+touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 open "$APP" || fail "o app não abriu"
 echo "BUILD_OK" | tee -a "$LOG"
+# Prévia do ícone, para conferir como o macOS o desenha.
+ICT="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
+for R in Default Dark TintedLight; do
+  "$ICT" AppIcon.icon --export-image --output-file "DerivedData/icone-$R.png" --platform macOS \
+    --rendition "$R" --width 512 --height 512 --scale 1 >> "$LOG" 2>&1
+done
 if [ "$ID" = "-" ]; then
   echo
   echo "Se a Acessibilidade aparecer ligada e mesmo assim não funcionar, remova o iGesture"

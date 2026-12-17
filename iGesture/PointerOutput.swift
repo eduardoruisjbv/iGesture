@@ -12,15 +12,27 @@ enum SystemSettings {
 /// O macOS tem um ponteiro só, então o do mouse é levado até o círculo no instante da ação e devolvido depois.
 @MainActor
 final class PointerOutput {
+    /// Como o arrasto em andamento anda: livre, preso à linha de texto ou ao eixo do slider.
+    private enum Rail { case free, line(LineLock), row(Double), column(Double) }
+
     var trusted: Bool { AXIsProcessTrusted() }
     private(set) var displays = DisplayMap()
+    var magnet = true { didSet { if !magnet { release() } } }
     private let overlay = CursorOverlay()
+    private let finder = TargetFinder()
+    private var target: Target?
+    private var asked = CGPoint(x: -1000, y: -1000)
+    private var moved: TimeInterval = 0
+    private var rail = Rail.free
+    /// Posição sem trilho. O cursor visível é esta, corrigida pelo trilho.
+    private var free = CGPoint.zero
     private var cursor: CGPoint?
     private var pressed: Int?
     private var home: CGPoint?
     private var lastPosted = CGPoint.zero
     private var returnTimer: Timer?
     private var scrollRest = 0.0
+    private var zoomRest = 0.0
     private let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
 
     init() { refreshDisplays() }
@@ -49,15 +61,88 @@ final class PointerOutput {
         overlay.setLook(pressed != nil ? .pressed : (resting ? .resting : .moving))
     }
 
+    // MARK: Magnetismo
+
+    private func release() {
+        guard target != nil else { return }
+        target = nil
+        overlay.setTarget(nil)
+    }
+
+    private func forget() {
+        release()
+        asked = CGPoint(x: -1000, y: -1000)
+    }
+
+    /// Encaixa quando o cursor desacelera sobre um elemento. Solta quando ele sai com folga.
+    private func seekTarget(from old: CGPoint, to point: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let speed = Double(hypot(point.x - old.x, point.y - old.y)) / max(now - moved, 1.0 / 60)
+        moved = now
+        if let target {
+            // No texto não há folga: o próximo elemento assume assim que o cursor chega nele.
+            var slack = CGSize(width: 10, height: 8)
+            if case .text = target { slack = .zero }
+            if !target.frame.insetBy(dx: -slack.width, dy: -slack.height).contains(point) { release() }
+        }
+        var searching = target == nil
+        if case .text? = target { searching = true }
+        guard magnet, pressed == nil, searching, speed < 500, hypot(point.x - asked.x, point.y - asked.y) > 5 else { return }
+        asked = point
+        finder.find(at: point) { [weak self] found in
+            guard let self, self.magnet, self.pressed == nil, let cursor = self.cursor else { return }
+            guard let found, found.frame.insetBy(dx: -6, dy: -5).contains(cursor) else { return self.release() }
+            self.target = found
+            self.overlay.setTarget(found)
+        }
+    }
+
+    /// Onde o clique cai: dentro do elemento encaixado, mesmo que o cursor esteja na borda.
+    private func aim(_ point: CGPoint) -> CGPoint {
+        guard let target else { return point }
+        if case .text = target { return point }
+        let f = target.frame
+        let inner = f.insetBy(dx: min(3, f.width / 4), dy: min(3, f.height / 4))
+        return CGPoint(x: min(max(point.x, inner.minX), inner.maxX), y: min(max(point.y, inner.minY), inner.maxY))
+    }
+
+    /// Texto seleciona em linha reta, e sliders só andam no próprio eixo.
+    private func railFor(_ spot: CGPoint) -> Rail {
+        guard magnet else { return .free }
+        switch target {
+        case .text(_, let line): return .line(LineLock(y: Double(spot.y), height: line))
+        case .slider(_, vertical: false): return .row(Double(spot.y))
+        case .slider(_, vertical: true): return .column(Double(spot.x))
+        default: return .free
+        }
+    }
+
+    private func onRail(_ point: CGPoint) -> CGPoint {
+        switch rail {
+        case .free: return point
+        case .row(let y): return CGPoint(x: point.x, y: y)
+        case .column(let x): return CGPoint(x: x, y: point.y)
+        case .line(var lock):
+            let y = lock.y(for: Double(point.y))
+            rail = .line(lock)
+            return CGPoint(x: point.x, y: y)
+        }
+    }
+
+    // MARK: Ações
+
     func stop() {
+        release()
         if let count = pressed, let cursor {
             pressed = nil
             post(.leftMouseUp, at: cursor, count: count)
         }
         pressed = nil
+        rail = .free
         giveBack()
         overlay.hide()
         scrollRest = 0
+        zoomRest = 0
     }
 
     func send(_ event: GestureEvent) -> Bool {
@@ -74,36 +159,56 @@ final class PointerOutput {
         case .disengaged:
             stop()
             return true
+        case .showDesktop:
+            forget()
+            Self.showDesktop()
+            return true
+        case .zoom(let amount):
+            return zoom(amount)
         default: break
         }
         guard let at = cursor else { return true }
         switch event {
-        case .engaged, .disengaged:
+        case .engaged, .disengaged, .showDesktop, .zoom:
             return true
         case .move(let dx, let dy):
             guard dx.isFinite, dy.isFinite else { return true }
-            let speed = displays.speed(at: at)
-            let next = displays.clamp(CGPoint(x: at.x + dx * speed, y: at.y + dy * speed))
+            // Sobre um elemento o cursor anda mais devagar, e fica mais fácil acertar.
+            var grip = 1.0
+            if pressed == nil, let target { if case .text = target { grip = 0.8 } else { grip = 0.6 } }
+            let speed = displays.speed(at: at) * grip
+            let from = pressed == nil ? at : free
+            free = displays.clamp(CGPoint(x: from.x + dx * speed, y: from.y + dy * speed))
+            let next = pressed == nil ? free : displays.clamp(onRail(free))
             cursor = next
             overlay.move(to: next)
+            seekTarget(from: at, to: next)
             return pressed.map { post(.leftMouseDragged, at: next, count: $0) } ?? true
         case .down(let count):
-            borrow(at)
-            guard post(.leftMouseDown, at: at, count: count) else { return false }
+            let spot = aim(at)
+            cursor = spot
+            free = spot
+            rail = railFor(spot)
+            borrow(spot)
+            guard post(.leftMouseDown, at: spot, count: count) else { return false }
             pressed = count
             overlay.setLook(.pressed)
             return true
         case .up:
             let count = pressed ?? 1
             pressed = nil
+            rail = .free
             let sent = post(.leftMouseUp, at: at, count: count)
             overlay.setLook(.moving)
+            forget()
             giveBack(after: 0.25)
             return sent
         case .rightClick:
-            borrow(at)
-            let sent = post(.rightMouseDown, at: at, count: 1, button: .right)
-                && post(.rightMouseUp, at: at, count: 1, button: .right)
+            let spot = aim(at)
+            borrow(spot)
+            let sent = post(.rightMouseDown, at: spot, count: 1, button: .right)
+                && post(.rightMouseUp, at: spot, count: 1, button: .right)
+            forget()
             giveBack(after: 0.25)
             return sent
         case .scroll(let handUp):
@@ -111,6 +216,7 @@ final class PointerOutput {
             let pixels = Int32(max(min(scrollRest, 2000), -2000))
             guard pixels != 0 else { return true }
             scrollRest -= Double(pixels)
+            forget()
             borrow(at)
             guard let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                        wheel1: pixels, wheel2: 0, wheel3: 0) else { return false }
@@ -118,6 +224,34 @@ final class PointerOutput {
             giveBack(after: 0.4)
             return true
         }
+    }
+
+    /// O macOS não tem API pública para o gesto de pinça do trackpad.
+    /// ⌘+ e ⌘− são o zoom que navegadores, fotos, PDFs e editores já entendem.
+    private func zoom(_ amount: Double) -> Bool {
+        zoomRest += amount
+        let step = 0.16
+        while abs(zoomRest) >= step {
+            let larger = zoomRest > 0
+            zoomRest -= larger ? step : -step
+            // Teclas + e − do teclado numérico: iguais em qualquer layout.
+            let key: CGKeyCode = larger ? 69 : 78
+            for down in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return false }
+                event.flags = [.maskCommand, .maskNumericPad]
+                event.post(tap: .cghidEventTap)
+            }
+        }
+        return true
+    }
+
+    /// Afasta as janelas e mostra a mesa. Repetir traz tudo de volta.
+    static func showDesktop() {
+        let app = URL(fileURLWithPath: "/System/Applications/Mission Control.app")
+        let options = NSWorkspace.OpenConfiguration()
+        options.arguments = ["1"]
+        options.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: app, configuration: options)
     }
 
     private func mouse() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }

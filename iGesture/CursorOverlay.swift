@@ -11,6 +11,8 @@ final class CursorOverlay: NSObject {
     private let diameter: CGFloat = 24
     private var panel: NSPanel?
     private let circle = CALayer()
+    private let highlight = CALayer()
+    private var highlightPanel: NSPanel?
     private var link: CADisplayLink?
     private var target = CGPoint.zero
     private var shown = CGPoint.zero
@@ -25,9 +27,50 @@ final class CursorOverlay: NSObject {
         place()
         setLook(.resting, force: true)
         panel.orderFrontRegardless()
+        // Um pulso curto mostra onde o cursor apareceu.
+        let pulse = CABasicAnimation(keyPath: "transform.scale")
+        pulse.fromValue = 1.6
+        pulse.toValue = 1
+        pulse.duration = 0.25
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        circle.add(pulse, forKey: "pulse")
+    }
+
+    /// Encaixa no elemento, como no iPad: o contorno do botão, ou a barra fina sobre texto.
+    func setTarget(_ target: Target?) {
+        let rect: CGRect
+        switch target {
+        case .control(let frame)?, .slider(let frame, _)?:
+            rect = frame
+        case .text(_, let line)?:
+            highlight.opacity = 0
+            circle.isHidden = false
+            shape(width: 4, height: CGFloat(min(max(line, 14), side - 4)))
+            return
+        case nil:
+            highlight.opacity = 0
+            circle.isHidden = false
+            shape(width: diameter, height: diameter)
+            return
+        }
+        let frame = rect.insetBy(dx: -4, dy: -3)
+        let panel = highlightPanel ?? makeHighlight()
+        highlightPanel = panel
+        let top = NSScreen.screens.first?.frame.height ?? 0
+        panel.setFrame(NSRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height), display: false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlight.frame = CGRect(origin: .zero, size: frame.size)
+        highlight.cornerRadius = min(8, frame.height / 2)
+        circle.isHidden = true
+        CATransaction.commit()
+        highlight.opacity = 1
+        panel.orderFrontRegardless()
     }
 
     func hide() {
+        setTarget(nil)
+        highlightPanel?.orderOut(nil)
         link?.invalidate()
         link = nil
         panel?.orderOut(nil)
@@ -70,7 +113,33 @@ final class CursorOverlay: NSObject {
         panel?.setFrameOrigin(NSPoint(x: shown.x - side / 2, y: top - shown.y - side / 2))
     }
 
+    private func shape(width: CGFloat, height: CGFloat) {
+        circle.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        circle.cornerRadius = width / 2
+    }
+
+    private func makeHighlight() -> NSPanel {
+        let panel = makeLayerPanel()
+        highlight.backgroundColor = NSColor(white: 0.5, alpha: 0.28).cgColor
+        highlight.borderWidth = 1
+        highlight.borderColor = NSColor(white: 1, alpha: 0.35).cgColor
+        highlight.opacity = 0
+        panel.contentView?.layer?.addSublayer(highlight)
+        return panel
+    }
+
     private func makePanel() -> NSPanel {
+        let panel = makeLayerPanel()
+        circle.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        circle.position = CGPoint(x: side / 2, y: side / 2)
+        circle.cornerRadius = diameter / 2
+        circle.borderWidth = 1
+        circle.borderColor = NSColor(white: 1, alpha: 0.6).cgColor
+        panel.contentView?.layer?.addSublayer(circle)
+        return panel
+    }
+
+    private func makeLayerPanel() -> NSPanel {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: side, height: side),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -83,12 +152,6 @@ final class CursorOverlay: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let view = NSView(frame: NSRect(x: 0, y: 0, width: side, height: side))
         view.wantsLayer = true
-        circle.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-        circle.position = CGPoint(x: side / 2, y: side / 2)
-        circle.cornerRadius = diameter / 2
-        circle.borderWidth = 1
-        circle.borderColor = NSColor(white: 1, alpha: 0.6).cgColor
-        view.layer?.addSublayer(circle)
         panel.contentView = view
         return panel
     }

@@ -145,6 +145,30 @@ _ = r.still(0.2, hand(two), helper(0.2))
 let both = r.run(0.5) { [helper(0.2, y: 0.6 - 0.1 * $0), hand(two, x: 0.6 + 0.1 * $0)] }
 check(scrolled(both) > 50 && travel(both).x > 100, "uma mão move enquanto a outra rola, em qualquer ordem")
 check(!r.still(0.2, hand(two, x: 0.7), helper(1.2, y: 0.5)).contains(.rightClick), "rolar não termina em clique direito")
+// Zoom e mesa
+r = engagedRig()
+_ = r.still(0.3, hand(two), helper(1.2))
+let both0 = r.still(0.2, hand(two, pinch: 0.2), helper(0.2))
+check(both0.isEmpty, "duas pinças juntas não clicam")
+func zoomed(_ e: [GestureEvent]) -> Double { e.reduce(0) { if case .zoom(let z) = $1 { return $0 + z }; return $0 } }
+let apart = r.run(0.6) { [hand(two, x: 0.6 - 0.2 * $0, pinch: 0.2), helper(0.2)] }
+check(zoomed(apart) > 0.2 && travel(apart).x == 0, "afastar as mãos amplia (\(String(format: "%.0f", exp(zoomed(apart)) * 100))%)")
+check(zoomed(r.run(0.6) { [hand(two, x: 0.4 + 0.3 * $0, pinch: 0.2), helper(0.2)] }) < -0.2, "aproximar reduz")
+check(r.still(0.4, hand(two, x: 0.7), helper(1.2)).allSatisfy {
+    switch $0 { case .move, .zoom: return true; default: return false }
+}, "fim do zoom não clica")
+r = engagedRig()
+_ = r.still(0.3, hand(two), helper(1.2))
+check(r.still(0.4, hand(two, pinch: 0.2), helper(1.2)) == [.down(count: 1)], "clique com a outra mão aberta ainda funciona")
+check(r.still(0.2, hand(two), helper(1.2)) == [.up], "e solta normalmente")
+r = engagedRig()
+_ = r.still(0.3, hand(two), helper(1.2))
+check(r.still(0.1, hand(two, pinch: 0.2), helper(1.2)) + r.still(0.2, hand(two), helper(1.2)) == [.down(count: 1), .up], "clique rápido não se perde")
+r = engagedRig()
+let palms = [hand(open), hand(open, x: 1.2, side: .left)]
+check(r.run(1.5) { _ in palms } == [.showDesktop], "duas palmas mostram a mesa uma vez, sem desligar")
+check(r.engine.engaged && r.still(0.3, hand(two)).isEmpty, "e o controle segue ligado")
+
 r = engagedRig()
 check(r.still(1, hand(two), hand(fist, x: 1.2, side: .left)).isEmpty, "mão fechada ao lado não faz nada")
 _ = r.still(0.4, hand(fist), hand(two, x: 1.2, side: .left))
@@ -181,6 +205,11 @@ check(map.clamp(CGPoint(x: 1940, y: 100)) == CGPoint(x: 1919, y: 100), "não som
 check(map.clamp(CGPoint(x: 1500, y: 1200)) == CGPoint(x: 1500, y: 1079), "para na borda de baixo")
 check(map.speed(at: CGPoint(x: 2000, y: 500)) > map.speed(at: .zero), "compensa a densidade do MacBook")
 
+// Texto
+var lock = LineLock(y: 100, height: 20)
+check((0...40).allSatisfy { lock.y(for: 100 + 12 * sin(Double($0))) == 100 }, "seleção não sai da linha com a mão oscilando")
+check(lock.y(for: 121) == 120 && lock.y(for: 131) == 120 && lock.y(for: 158) == 160, "desce de linha em linha quando é de propósito")
+
 // Ruído
 var g = SystemRandomNumberGenerator()
 r = engagedRig()
@@ -190,6 +219,19 @@ let noise = r.run(3) { _ in [Hand(side: .right, landmarks: hand(two).landmarks.m
 var pos = (0.0, 0.0), far = 0.0
 for e in noise { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
 check(far < 8 && noise.allSatisfy { if case .move = $0 { return true }; return false }, "mão parada com ruído fica estável (\(String(format: "%.1f", far)) pt)")
+
+r = engagedRig()
+let tremor = r.run(4) { k in
+    let t = k * 4
+    return [hand(two, x: 0.6 + 0.15 * 0.04 * sin(2 * .pi * 9 * t), y: 0.6 + 0.15 * 0.03 * sin(2 * .pi * 7 * t + 1))]
+}
+pos = (0.0, 0.0); far = 0
+for e in tremor.suffix(60) { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
+check(far < 1, "tremor de 3 mm não mexe o cursor (\(String(format: "%.1f", far)) pt)")
+let slow = travel(r.run(2) { [hand(two, x: 0.6 + 0.15 * 0.8 * $0)] }).x
+check(slow > 120, "movimento lento e intencional passa (\(Int(slow)) pt)")
+let steps = r.run(1) { _ in [hand(two, x: 0.72)] }
+check(abs(travel(steps).x) < 25, "ao parar, o cursor assenta sem escorregar (\(Int(travel(steps).x)) pt)")
 
 // Teste de alvos e gravação
 var test = TargetTest(at: 0)
