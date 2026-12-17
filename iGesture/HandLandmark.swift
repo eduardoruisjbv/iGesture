@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 /// Pontos da mão, sem depender do Vision. Assim a lógica roda em testes e em gravações.

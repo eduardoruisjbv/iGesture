@@ -1,5 +1,5 @@
 #!/bin/bash
-# Testa a lógica, compila e abre o app. Clique duas vezes no Finder.
+# Testa a lógica, compila e instala o iGesture em ~/Applications. Só é preciso rodar de novo quando o código mudar.
 cd "$(dirname "$0")" || exit 1
 mkdir -p DerivedData
 LOG="DerivedData/ultimo-build.log"
@@ -28,10 +28,14 @@ if ! build "$ID"; then
   build "-" || { grep -E "error:" "$LOG" | sort -u | head -20; fail "o app não compilou"; }
 fi
 
-echo "3/3 Abrindo..."
+echo "3/3 Instalando em ~/Applications..."
 osascript -e 'tell application id "local.iGesture" to quit' >/dev/null 2>&1
 sleep 1
-open "DerivedData/Build/Products/Release/iGesture.app" || fail "o app não abriu"
+APP="$HOME/Applications/iGesture.app"
+mkdir -p "$HOME/Applications"
+ditto "DerivedData/Build/Products/Release/iGesture.app" "$APP" >> "$LOG" 2>&1 || fail "não consegui instalar o app"
+codesign --verify --deep "$APP" >> "$LOG" 2>&1 || fail "a assinatura do app instalado não confere"
+open "$APP" || fail "o app não abriu"
 echo "BUILD_OK" | tee -a "$LOG"
 if [ "$ID" = "-" ]; then
   echo

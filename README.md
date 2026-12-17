@@ -2,9 +2,11 @@
 
 Controle o Mac com uma mão, pela câmera. macOS 14+, Apple Silicon, SwiftUI, AVFoundation e Apple Vision. Sem rede, áudio ou dependências externas.
 
-## Testar
+## Instalar
 
-Clique duas vezes em **Testar iGesture.command**. Ele testa a lógica, compila e abre o app. Precisa do Xcode instalado.
+Clique duas vezes em **Instalar iGesture.command**. Ele testa a lógica, compila e instala o app em `~/Applications/iGesture.app`. Precisa do Xcode. Depois disso, abra o iGesture como qualquer outro app.
+
+## Testar
 
 1. **Iniciar câmera** e autorizar o acesso.
 2. Mostrar a **palma aberta e parada** por meio segundo. O ponteiro virtual fica amarelo.

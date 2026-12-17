@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 // Sem argumentos: mão sintética. Com um .jsonl: repassa uma gravação real pelo motor atual.

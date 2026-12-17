@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import Foundation
 
 /// Sequência de alvos para medir acerto e tempo. Roda só com o ponteiro virtual.
