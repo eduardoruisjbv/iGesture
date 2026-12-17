@@ -32,7 +32,8 @@ Tem prévia da câmera, números, teste de alvos, gravação e **Medir desempenh
 | Pinça polegar e médio, ou pinça rápida da outra mão | Clique direito |
 | Três dedos, ou pinça da outra mão em movimento | Rola, na direção configurada no macOS |
 | As duas mãos em pinça, afastando ou aproximando | Zoom (⌘+ e ⌘−) no app da frente |
-| Duas palmas abertas por meio segundo | Mostra a mesa. Repetir traz as janelas |
+| Polegar e mínimo esticados, como um telefone | Chama a Siri |
+| Duas palmas abertas por um instante | Mostra a mesa. Repetir traz as janelas |
 
 Qualquer mão pode comandar. Se a outra apontar enquanto a atual descansa, ela assume o cursor.
 
@@ -41,6 +42,10 @@ Qualquer mão pode comandar. Se a outra apontar enquanto a atual descansa, ela a
 Marque uma ou mais. A que vê melhor a mão comanda, e as outras só vigiam em ritmo lento. Como o movimento é relativo, a troca não faz o cursor saltar. Todas devem estar de frente para você.
 
 O iPhone aparece pela Câmera de Continuidade. O iPad não é oferecido pela Apple como câmera para Mac, e dependeria de um app próprio.
+
+## Siri, Spotlight e Atalhos
+
+"Ligar o iGesture", "Desligar o iGesture", "Mostrar a mesa com iGesture", "Abrir o tutorial do iGesture" e "Ajustar a velocidade do iGesture". As mesmas ações aparecem no app Atalhos.
 
 ## Segurança
 
@@ -51,12 +56,12 @@ O iPhone aparece pela Câmera de Continuidade. O iPad não é oferecido pela App
 
 ## Gravações
 
-**Gravar pontos da mão** salva coordenadas, gestos e atraso, nunca imagem, em `~/Library/Application Support/iGesture`. O resultado de cada teste de alvos concluído também fica ali.
+**Gravar pontos da mão** salva coordenadas, gestos e atraso, nunca imagem, em `~/iGesture Gravacoes`. O resultado de cada teste de alvos concluído também fica ali.
 
 Para repassar uma gravação pelo motor atual, depois de rodar o teste uma vez:
 
 ```sh
-DerivedData/GestureCheck "$HOME/Library/Application Support/iGesture/gravacao_DATA.jsonl"
+DerivedData/GestureCheck "$HOME/iGesture Gravacoes/gravacao_DATA.jsonl"
 ```
 
 ## Pendente

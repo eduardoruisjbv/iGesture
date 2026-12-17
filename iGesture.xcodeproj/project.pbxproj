@@ -41,6 +41,7 @@
 				A00000000000000000000018,
 				A00000000000000000000017,
 				A00000000000000000000016,
+				A00000000000000000000039,
 				A00000000000000000000038,
 				A00000000000000000000037,
 				A00000000000000000000036,
@@ -82,6 +83,7 @@
 		A00000000000000000000037 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetFinder.swift; sourceTree = "<group>"; };
 		A00000000000000000000050 = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		A00000000000000000000038 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TutorialView.swift; sourceTree = "<group>"; };
+		A00000000000000000000039 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
 		A00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iGesture.entitlements; sourceTree = "<group>"; };
 		A0000000000000000000000B = {isa = PBXFileReference; explicitFileType = wrapper.application; path = iGesture.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -109,6 +111,7 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A00000000000000000000044 = {isa = PBXBuildFile; fileRef = A00000000000000000000038; };
+		A00000000000000000000045 = {isa = PBXBuildFile; fileRef = A00000000000000000000039; };
 		A0000000000000000000000F = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -119,6 +122,7 @@
 				A00000000000000000000021,
 				A00000000000000000000020,
 				A00000000000000000000019,
+				A00000000000000000000045,
 				A00000000000000000000044,
 				A00000000000000000000043,
 				A00000000000000000000042,
@@ -174,7 +178,7 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = iGesture/Info.plist;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.iGesture;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -190,7 +194,7 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = iGesture/Info.plist;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.iGesture;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

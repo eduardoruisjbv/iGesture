@@ -18,10 +18,19 @@ struct CameraFrame {
 
 /// Onde o reconhecimento roda. A medição escolhe o melhor para este Mac.
 enum Compute: String, CaseIterable {
-    case auto = "Automático", neural = "Neural Engine", gpu = "GPU", cpu = "CPU"
+    case auto = "Automático", neural = "Neural Engine", neuralGPU = "Neural Engine + GPU", neuralCPU = "Neural Engine + CPU"
+    case gpu = "GPU", gpuCPU = "GPU + CPU", cpu = "CPU"
 
-    func matches(_ device: MLComputeDevice) -> Bool {
-        switch (self, device) {
+    /// O Vision tem dois estágios: a rede neural e o acabamento dos pontos. Cada um pode ir para um processador.
+    func matches(_ device: MLComputeDevice, main: Bool) -> Bool {
+        let wanted: Compute
+        switch self {
+        case .neuralGPU: wanted = main ? .neural : .gpu
+        case .neuralCPU: wanted = main ? .neural : .cpu
+        case .gpuCPU: wanted = main ? .gpu : .cpu
+        default: wanted = self
+        }
+        switch (wanted, device) {
         case (.neural, .neuralEngine), (.gpu, .gpu), (.cpu, .cpu): return true
         default: return false
         }
@@ -40,6 +49,8 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         /// Câmera a 15 quadros por segundo enquanto só espera a palma.
         var slow = false
         var compute = Compute.auto
+        /// Na medição, todos analisam a mesma imagem.
+        var measuring = false
     }
 
     private static let names: [VNHumanHandPoseObservation.JointName: Joint] = [
@@ -67,6 +78,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lastImage = 0.0
     private var compute = Compute.auto
     private var slow = false
+    private var reference: (buffer: CVPixelBuffer, hands: Int)?
 
     init(device: AVCaptureDevice, update: @escaping @MainActor (WorkerStatus) -> Void,
          deliver: @escaping @MainActor (CameraFrame) -> Void) {
@@ -79,8 +91,9 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         request.maximumHandCount = 2
     }
 
-    func set(interval: Double, preview: Bool, slow: Bool, compute: Compute) {
+    func set(interval: Double, preview: Bool, slow: Bool, compute: Compute, measuring: Bool = false) {
         control.withLock {
+            $0.measuring = measuring
             $0.interval = interval
             $0.preview = preview
             $0.slow = slow
@@ -93,7 +106,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             compute = state.compute
             if let stages = try? request.supportedComputeStageDevices {
                 for (stage, devices) in stages {
-                    request.setComputeDevice(devices.first { compute.matches($0) }, for: stage)
+                    request.setComputeDevice(devices.first { compute.matches($0, main: stage == .main) }, for: stage)
                 }
             }
         }
@@ -170,8 +183,16 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let delay = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - captured
         var hands: [Hand] = []
         do {
-            try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
+            let source = state.measuring ? (reference?.buffer ?? buffer) : buffer
+            try VNImageRequestHandler(cvPixelBuffer: source, orientation: .up).perform([request])
             hands = try (request.results ?? []).map { try Self.hand($0) }
+            if state.measuring {
+                // Fica com uma imagem que tenha mão, porque é o caso que mais custa.
+                if reference == nil || (reference!.hands == 0 && !hands.isEmpty) { reference = (source, hands.count) }
+                if reference!.hands == 0 { reference = nil }
+            } else {
+                reference = nil
+            }
         } catch {
             deliverySlot.signal()
             return publish(.failed("Não foi possível analisar a imagem."))

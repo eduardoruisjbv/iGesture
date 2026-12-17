@@ -48,10 +48,16 @@ struct HandPose {
     let index, middle, ring, little: Finger
     /// Distância do polegar ao indicador e ao médio, em larguras de palma.
     let thumbIndex, thumbMiddle: Double?
+    /// Ponta recolhida contra a palma, como no punho. Dedo curvado para pinçar não conta.
+    let indexTucked, middleTucked: Bool
 
     init?(_ hand: Hand, aspect: Double) {
         var p: [Joint: CGPoint] = [:]
-        for l in hand.landmarks where l.confidence >= 0.3 {
+        var tips: [Joint: CGPoint] = [:]
+        for l in hand.landmarks {
+            // Na pinça um dedo cobre o outro e a confiança cai. Para medir a pinça, aceita menos.
+            if l.confidence >= 0.12 { tips[l.joint] = CGPoint(x: (1 - l.position.x) * aspect, y: l.position.y) }
+            guard l.confidence >= 0.3 else { continue }
             // Espelha e usa a mesma unidade nos dois eixos, senão a distância muda com o ângulo da mão.
             p[l.joint] = CGPoint(x: (1 - l.position.x) * aspect, y: l.position.y)
         }
@@ -82,8 +88,34 @@ struct HandPose {
         middle = finger(.middleTip, .middlePIP, .middleMCP)
         ring = finger(.ringTip, .ringPIP, .ringMCP)
         little = finger(.littleTip, .littlePIP, .littleMCP)
-        thumbIndex = distance(.thumbTip, .indexTip).map { $0 / size }
-        thumbMiddle = distance(.thumbTip, .middleTip).map { $0 / size }
+        func gap(_ a: Joint, _ b: Joint) -> Double? {
+            guard let a = tips[a], let b = tips[b] else { return nil }
+            return hypot(a.x - b.x, a.y - b.y)
+        }
+        // Com a mão de lado a palma encurta na imagem. O comprimento dos dedos corrige a escala.
+        func length(_ a: Joint, _ b: Joint, _ c: Joint, _ d: Joint) -> Double {
+            guard let x = gap(a, b), let y = gap(b, c), let z = gap(c, d) else { return 0 }
+            return x + y + z
+        }
+        let reach = max(size, 0.7 * length(.indexMCP, .indexPIP, .indexDIP, .indexTip),
+                        0.65 * length(.middleMCP, .middlePIP, .middleDIP, .middleTip))
+        /// Do polegar ao trecho final do dedo: vale encostar na ponta ou na lateral dela.
+        func pinch(_ tip: Joint, _ dip: Joint) -> Double? {
+            guard let t = tips[.thumbTip], let a = tips[tip] else { return nil }
+            let b = tips[dip].map { CGPoint(x: a.x + 0.6 * ($0.x - a.x), y: a.y + 0.6 * ($0.y - a.y)) } ?? a
+            let dx = b.x - a.x, dy = b.y - a.y, long = dx * dx + dy * dy
+            let k = long > 0 ? min(max(((t.x - a.x) * dx + (t.y - a.y) * dy) / long, 0), 1) : 0
+            return hypot(t.x - a.x - k * dx, t.y - a.y - k * dy) / reach
+        }
+        func tucked(_ tip: Joint, _ pip: Joint, _ mcp: Joint) -> Bool {
+            guard let whole = gap(tip, mcp), let first = gap(pip, mcp), first > 0.003 else { return false }
+            let out = gap(tip, .wrist).flatMap { t in gap(pip, .wrist).map { t / max($0, 0.003) } } ?? 0.8
+            return whole / first < 1.15 && whole / reach < 0.55 && out < 0.92
+        }
+        thumbIndex = pinch(.indexTip, .indexDIP)
+        thumbMiddle = pinch(.middleTip, .middleDIP)
+        indexTucked = tucked(.indexTip, .indexPIP, .indexMCP)
+        middleTucked = tucked(.middleTip, .middlePIP, .middleMCP)
     }
 
     var isPalm: Bool {
@@ -91,5 +123,11 @@ struct HandPose {
     }
     /// Dois dedos para fora, juntos ou em V, em qualquer direção, com o polegar como for.
     var isPointing: Bool { index == .out && middle == .out && ring != .out && little != .out }
+    /// Só polegar e mínimo para fora, o sinal de telefone.
+    var isCall: Bool {
+        guard little == .out, index == .folded, middle == .folded, ring != .out, let t = points[.thumbTip],
+              let m = points[.middleMCP] else { return false }
+        return hypot(t.x - m.x, t.y - m.y) / palm > 0.75
+    }
     var isThree: Bool { index == .out && middle == .out && ring == .out && little == .folded }
 }

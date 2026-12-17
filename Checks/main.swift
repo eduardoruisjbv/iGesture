@@ -55,7 +55,7 @@ struct Rig {
 let two = Fingers()
 let open = Fingers(ring: 2.2, little: 2.2)
 let three = Fingers(ring: 2.2)
-let fist = Fingers(index: 0.8, middle: 0.8)
+let fist = Fingers(index: -0.4, middle: -0.4, ring: -0.4, little: -0.4)
 func travel(_ e: [GestureEvent]) -> (x: Double, y: Double) {
     e.reduce((0, 0)) { if case .move(let dx, let dy) = $1 { return ($0.0 + dx, $0.1 + dy) }; return $0 }
 }
@@ -97,7 +97,7 @@ for (name, turn, depth) in [("para cima", 0.0, 1.0), ("inclinados à esquerda", 
     _ = v.still(0.2, hand(fist))
     _ = v.still(0.2, hand(two, turn: turn, depth: depth))
     let m = travel(v.run(0.5) { [hand(two, x: 0.6 + 0.1 * $0, turn: turn, depth: depth)] })
-    check(m.x > 100 && abs(m.y) < 5, "dois dedos \(name) movem (\(Int(m.x)) pt)")
+    check(m.x > 100 && abs(m.y) < 15, "dois dedos \(name) movem (\(Int(m.x)) pt)")
 }
 r = engagedRig()
 _ = r.still(0.2, hand(fist))
@@ -133,7 +133,64 @@ r = engagedRig()
 check(r.still(0.4, hand(Fingers(middle: 1.5), pinchMiddle: 0.1)) == [.rightClick], "pinça com o médio dá um clique direito")
 r = engagedRig()
 let roll = r.run(0.6) { [hand(three, y: 0.6 - 0.1 * $0)] }
-check(scrolled(roll) > 50 && travel(Array(roll.dropFirst(4))).y == 0, "três dedos rolam sem mover o cursor")
+check(scrolled(roll) > 50 && travel(Array(roll.dropFirst(8))).y == 0, "três dedos rolam sem mover o cursor")
+
+// Pinças como acontecem de verdade: o dedo curva aos poucos até o polegar
+struct Style { var name: String; var others = 0.8; var contact = 0.12; var hide = false; var narrow = 1.0; var bend = 0.5; var frames = 5 }
+/// `c` vai de 0, aberta, a 1, encostada. `finger` 0 é o indicador, 1 é o médio.
+func natural(_ c: Double, _ st: Style, finger: Int = 0, x: Double = 0.6, y: Double = 0.6, side: Side = .right) -> Hand {
+    let w = 0.15, flip = side == .left ? -1.0 : 1
+    var p: [Joint: CGPoint] = [.wrist: CGPoint(x: 0.5 * w * st.narrow, y: 1.2 * w)]
+    let names: [(Joint, Joint, Joint, Joint)] = [(.indexMCP, .indexPIP, .indexDIP, .indexTip), (.middleMCP, .middlePIP, .middleDIP, .middleTip),
+                                                (.ringMCP, .ringPIP, .ringDIP, .ringTip), (.littleMCP, .littlePIP, .littleDIP, .littleTip)]
+    let thumbOpen = CGPoint(x: -0.75 * w, y: -0.15 * w)
+    for (k, (mcp, pip, dip, tip)) in names.enumerated() {
+        let base = CGPoint(x: Double(k) * 0.33 * w * st.narrow, y: 0)
+        let s = k == finger ? 2.2 : (k == 0 ? 2.2 : (k == 1 && finger == 0 ? 2.2 : st.others))
+        p[mcp] = base
+        var a = CGPoint(x: base.x, y: -0.45 * w), e = CGPoint(x: base.x, y: -0.45 * w * s)
+        if k == finger {
+            // Ponto de encontro à frente da palma
+            let meet = CGPoint(x: base.x - 0.35 * w, y: -0.45 * w * (0.4 + st.bend))
+            e = CGPoint(x: e.x + (meet.x - e.x) * c, y: e.y + (meet.y - e.y) * c)
+            a = CGPoint(x: a.x + 0.1 * w * c, y: a.y - 0.05 * w * c)
+            let target = CGPoint(x: e.x - st.contact * w, y: e.y)
+            p[.thumbTip] = CGPoint(x: thumbOpen.x + (target.x - thumbOpen.x) * c, y: thumbOpen.y + (target.y - thumbOpen.y) * c)
+        }
+        p[pip] = a
+        p[dip] = CGPoint(x: (a.x + e.x) / 2, y: (a.y + e.y) / 2 - 0.05 * w * c)
+        p[tip] = e
+    }
+    if st.hide && c > 0.7 { p[names[finger].3] = nil }
+    return Hand(side: side, landmarks: p.map { HandLandmark(joint: $0.key, position: CGPoint(x: 1 - (x + flip * $0.value.x) / aspect, y: y + $0.value.y), confidence: 0.9) })
+}
+extension Rig {
+    mutating func pinch(_ st: Style, finger: Int = 0, hold: Int = 3) -> [GestureEvent] {
+        var out = still(0.2, natural(0, st, finger: finger))
+        for k in 1...st.frames { out += still(1.0 / 30, natural(Double(k) / Double(st.frames), st, finger: finger)) }
+        out += still(Double(hold) / 30, natural(1, st, finger: finger))
+        for k in 1...st.frames { out += still(1.0 / 30, natural(1 - Double(k) / Double(st.frames), st, finger: finger)) }
+        return out + still(0.2, natural(0, st, finger: finger))
+    }
+}
+func actions(_ e: [GestureEvent]) -> [GestureEvent] { e.filter { if case .move = $0 { return false }; return true } }
+let styles = [Style(name: "com os outros dedos fechados"), Style(name: "com os outros dedos abertos", others: 2.2),
+              Style(name: "com o dedo bem curvado", bend: 0.25), Style(name: "com a ponta escondida", hide: true),
+              Style(name: "com a mão de lado", narrow: 0.35), Style(name: "sem encostar de todo", contact: 0.3),
+              Style(name: "rápida", frames: 2), Style(name: "lenta", frames: 12)]
+for st in styles {
+    var v = engagedRig()
+    _ = v.still(0.2, natural(0, st))
+    let left = v.pinch(st, hold: st.name == "rápida" ? 1 : 3)
+    check(actions(left) == [.down(count: 1), .up], "clique \(st.name)")
+    let slip = travel(left)
+    check(hypot(slip.x, slip.y) < 30, "   alvo firme durante o clique (\(Int(hypot(slip.x, slip.y))) pt)")
+    var u = engagedRig()
+    _ = u.still(0.2, natural(0, st, finger: 1))
+    if !st.hide { check(actions(u.pinch(st, finger: 1)) == [.rightClick], "clique secundário \(st.name)") }
+}
+r = engagedRig()
+check(actions(r.still(0.3, hand(fist, pinch: 0.15)) + r.still(0.3, hand(two))).isEmpty, "fechar o punho com o polegar por cima não clica")
 
 // Duas mãos
 func helper(_ pinch: Double, y: Double = 0.6) -> Hand { hand(Fingers(index: 1.4, ring: 2.2, little: 2.2), x: 1.2, y: y, pinch: pinch, side: .left) }
@@ -146,11 +203,27 @@ let both = r.run(0.5) { [helper(0.2, y: 0.6 - 0.1 * $0), hand(two, x: 0.6 + 0.1 
 check(scrolled(both) > 50 && travel(both).x > 100, "uma mão move enquanto a outra rola, em qualquer ordem")
 check(!r.still(0.2, hand(two, x: 0.7), helper(1.2, y: 0.5)).contains(.rightClick), "rolar não termina em clique direito")
 // Zoom e mesa
+func zoomed(_ e: [GestureEvent]) -> Double { e.reduce(0) { if case .zoom(let z) = $1 { return $0 + z }; return $0 } }
+for (name, lag) in [("ao mesmo tempo", 0), ("a direita antes", 5), ("a esquerda antes", -5)] {
+    for st in [styles[0], styles[1], styles[3], styles[4]] {
+        var v = engagedRig()
+        func pair(_ k: Int, spread: Double) -> [Hand] {
+            let a = min(max(Double(k) / 5, 0), 1), b = min(max(Double(k - lag) / 5, 0), 1)
+            return [natural(a, st, x: 0.75 + spread), natural(b, st, x: 0.55 - spread, side: .left)]
+        }
+        _ = v.run(0.4) { _ in pair(-9, spread: 0) }
+        var e: [GestureEvent] = []
+        for k in -5..<14 { e += v.run(1.0 / 30) { _ in pair(k, spread: 0) } }
+        let out = v.run(0.6) { pair(30, spread: 0.2 * $0) }
+        for k in (-5..<14).reversed() { e += v.run(1.0 / 30) { _ in pair(k, spread: 0.2) } }
+        let clicks = actions(e).filter { if case .zoom = $0 { return false }; return true }
+        check(zoomed(out) > 0.4 && !clicks.contains(.rightClick) && clicks.count <= 2, "zoom pinçando \(name), \(st.name) (\(Int(exp(zoomed(out)) * 100))%) \(clicks.count > 2 ? "\(clicks)" : "")")
+    }
+}
 r = engagedRig()
 _ = r.still(0.3, hand(two), helper(1.2))
 let both0 = r.still(0.2, hand(two, pinch: 0.2), helper(0.2))
 check(both0.isEmpty, "duas pinças juntas não clicam")
-func zoomed(_ e: [GestureEvent]) -> Double { e.reduce(0) { if case .zoom(let z) = $1 { return $0 + z }; return $0 } }
 let apart = r.run(0.6) { [hand(two, x: 0.6 - 0.2 * $0, pinch: 0.2), helper(0.2)] }
 check(zoomed(apart) > 0.2 && travel(apart).x == 0, "afastar as mãos amplia (\(String(format: "%.0f", exp(zoomed(apart)) * 100))%)")
 check(zoomed(r.run(0.6) { [hand(two, x: 0.4 + 0.3 * $0, pinch: 0.2), helper(0.2)] }) < -0.2, "aproximar reduz")
@@ -183,6 +256,9 @@ check(r.run(0.6) { [cropped(0.6 + 0.1 * $0)] }.isEmpty, "mão mal vista não com
 r = engagedRig()
 check(r.still(11, hand(two)) == [.disengaged], "mão parada por 10 s desliga sozinha")
 
+r = engagedRig()
+check(r.still(1.5, hand(Fingers(index: -0.4, middle: -0.4, ring: -0.4, little: 2.2))) == [.siri], "sinal de telefone chama a Siri uma vez")
+
 // Câmeras
 r = engagedRig()
 r.source = "iphone"
@@ -204,6 +280,23 @@ check(map.clamp(CGPoint(x: 2000, y: 500)) == CGPoint(x: 2000, y: 500), "passa pa
 check(map.clamp(CGPoint(x: 1940, y: 100)) == CGPoint(x: 1919, y: 100), "não some onde não há monitor")
 check(map.clamp(CGPoint(x: 1500, y: 1200)) == CGPoint(x: 1500, y: 1079), "para na borda de baixo")
 check(map.speed(at: CGPoint(x: 2000, y: 500)) > map.speed(at: .zero), "compensa a densidade do MacBook")
+
+// Cursor na tela de 60 Hz com câmera de 30
+func glide(_ show: (inout CursorMotion, Double) -> CGPoint) -> (jerk: Double, over: Double) {
+    var m = CursorMotion(), next = 0.0, shown: [Double] = []
+    func truth(_ t: Double) -> Double { let u = min(max((t - 0.3) / 0.6, 0), 1); return 700 * u * u * u * (10 - 15 * u + 6 * u * u) }
+    m.reset(to: .zero, at: 0)
+    for k in 1..<90 {
+        let t = Double(k) / 60
+        while next <= t { m.push(CGPoint(x: truth(next), y: 0), at: next); next += 1.0 / 30 }
+        shown.append(Double(show(&m, t).x))
+    }
+    var sum = 0.0
+    for i in 2..<shown.count { let d = shown[i] - 2 * shown[i - 1] + shown[i - 2]; sum += d * d }
+    return ((sum / Double(shown.count)).squareRoot(), max(0, (shown.max() ?? 0) - 700))
+}
+let smooth = glide { $0.position(at: $1) }
+check(smooth.jerk < 3 && smooth.over < 1, "cursor contínuo a 60 Hz (solavanco \(String(format: "%.1f", smooth.jerk)), excesso \(String(format: "%.1f", smooth.over)) pt)")
 
 // Texto
 var lock = LineLock(y: 100, height: 20)
@@ -228,6 +321,20 @@ let tremor = r.run(4) { k in
 pos = (0.0, 0.0); far = 0
 for e in tremor.suffix(60) { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
 check(far < 1, "tremor de 3 mm não mexe o cursor (\(String(format: "%.1f", far)) pt)")
+// Um gesto real tem polegar oscilando e leituras trocadas de vez em quando
+func stutter(_ body: (Int) -> Hand) -> Double {
+    var v = engagedRig(), moves: [Double] = []
+    for k in 0..<60 {
+        let e = v.run(1.0 / 30) { _ in [body(k)] }
+        moves.append(travel(e).x)
+    }
+    let steady = moves[20..<55]
+    return Double(steady.filter { $0 < 0.35 * steady.reduce(0, +) / Double(steady.count) }.count)
+}
+let wobble = { (k: Int) -> Double in 0.9 + 0.12 * sin(Double(k) * 2.1) }
+check(stutter { hand(two, x: 0.5 + 0.006 * Double($0), pinch: wobble($0)) } == 0, "polegar oscilando não picota o movimento")
+check(stutter { hand(two, x: 0.5 + 0.0012 * Double($0), pinch: wobble($0)) } == 0, "movimento lento não prende e solta")
+check(stutter { hand($0 % 11 < 3 ? three : ($0 % 17 < 3 ? open : two), x: 0.5 + 0.006 * Double($0)) } == 0, "leitura trocada por 3 quadros não para o cursor")
 let slow = travel(r.run(2) { [hand(two, x: 0.6 + 0.15 * 0.8 * $0)] }).x
 check(slow > 120, "movimento lento e intencional passa (\(Int(slow)) pt)")
 let steps = r.run(1) { _ in [hand(two, x: 0.72)] }

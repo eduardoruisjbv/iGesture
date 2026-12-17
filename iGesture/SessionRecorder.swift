@@ -46,8 +46,7 @@ struct RecordedFrame: Codable {
 
 final class SessionRecorder {
     static var folder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("iGesture", isDirectory: true)
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("iGesture Gravacoes", isDirectory: true)
     }
 
     private let handle: FileHandle

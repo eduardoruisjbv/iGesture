@@ -28,6 +28,7 @@ final class PointerOutput {
     private var free = CGPoint.zero
     private var cursor: CGPoint?
     private var pressed: Int?
+    private var dragging = false
     private var home: CGPoint?
     private var lastPosted = CGPoint.zero
     private var returnTimer: Timer?
@@ -35,7 +36,18 @@ final class PointerOutput {
     private var zoomRest = 0.0
     private let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
 
-    init() { refreshDisplays() }
+    init() {
+        refreshDisplays()
+        overlay.onFrame = { [weak self] point in
+            guard let self, let count = self.pressed, self.dragging else { return }
+            self.post(.leftMouseDragged, at: self.displays.clamp(point), count: count)
+        }
+    }
+
+    /// Fim de uma leitura da câmera: a tela recebe a posição atual, tenha mudado ou não.
+    func tick() {
+        if let cursor { overlay.move(to: cursor) }
+    }
 
     /// O pedido coloca o iGesture na lista; em seguida a tela certa dos Ajustes já abre.
     func askForTrust() {
@@ -165,11 +177,14 @@ final class PointerOutput {
             return true
         case .zoom(let amount):
             return zoom(amount)
+        case .siri:
+            Self.callSiri()
+            return true
         default: break
         }
         guard let at = cursor else { return true }
         switch event {
-        case .engaged, .disengaged, .showDesktop, .zoom:
+        case .engaged, .disengaged, .showDesktop, .zoom, .siri:
             return true
         case .move(let dx, let dy):
             guard dx.isFinite, dy.isFinite else { return true }
@@ -181,9 +196,9 @@ final class PointerOutput {
             free = displays.clamp(CGPoint(x: from.x + dx * speed, y: from.y + dy * speed))
             let next = pressed == nil ? free : displays.clamp(onRail(free))
             cursor = next
-            overlay.move(to: next)
             seekTarget(from: at, to: next)
-            return pressed.map { post(.leftMouseDragged, at: next, count: $0) } ?? true
+            if pressed != nil { dragging = true }
+            return true
         case .down(let count):
             let spot = aim(at)
             cursor = spot
@@ -192,11 +207,15 @@ final class PointerOutput {
             borrow(spot)
             guard post(.leftMouseDown, at: spot, count: count) else { return false }
             pressed = count
+            dragging = false
             overlay.setLook(.pressed)
             return true
         case .up:
             let count = pressed ?? 1
+            // O arrasto termina exatamente onde a mão soltou.
+            if dragging { post(.leftMouseDragged, at: at, count: count) }
             pressed = nil
+            dragging = false
             rail = .free
             let sent = post(.leftMouseUp, at: at, count: count)
             overlay.setLook(.moving)
@@ -230,7 +249,7 @@ final class PointerOutput {
     /// ⌘+ e ⌘− são o zoom que navegadores, fotos, PDFs e editores já entendem.
     private func zoom(_ amount: Double) -> Bool {
         zoomRest += amount
-        let step = 0.16
+        let step = 0.13
         while abs(zoomRest) >= step {
             let larger = zoomRest > 0
             zoomRest -= larger ? step : -step
@@ -243,6 +262,12 @@ final class PointerOutput {
             }
         }
         return true
+    }
+
+    static func callSiri() {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.siri.launcher")
+                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Siri") else { return }
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
     /// Afasta as janelas e mostra a mesa. Repetir traz tudo de volta.

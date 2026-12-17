@@ -14,13 +14,15 @@ final class CursorOverlay: NSObject {
     private let highlight = CALayer()
     private var highlightPanel: NSPanel?
     private var link: CADisplayLink?
-    private var target = CGPoint.zero
+    private var motion = CursorMotion()
     private var shown = CGPoint.zero
+    /// Recebe a posição a cada quadro da tela, para o arrasto ficar tão contínuo quanto o círculo.
+    var onFrame: ((CGPoint) -> Void)?
     private var look = Look.resting
 
     /// Coordenadas globais do Quartz, com origem no topo do monitor principal.
     func show(at point: CGPoint) {
-        target = point
+        motion.reset(to: point, at: CACurrentMediaTime())
         shown = point
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -76,8 +78,9 @@ final class CursorOverlay: NSObject {
         panel?.orderOut(nil)
     }
 
+    /// Chamado a cada leitura da câmera, mesmo parado: é a regularidade que permite prever.
     func move(to point: CGPoint) {
-        target = point
+        motion.push(point, at: CACurrentMediaTime())
         guard let view = panel?.contentView else { return }
         if link == nil {
             let new = view.displayLink(target: self, selector: #selector(step(_:)))
@@ -96,16 +99,14 @@ final class CursorOverlay: NSObject {
         circle.backgroundColor = NSColor(white: 0.45, alpha: new == .pressed ? 0.75 : 0.5).cgColor
     }
 
-    /// A câmera entrega 30 posições por segundo. Aqui elas viram movimento contínuo na taxa da tela.
+    /// Um passo por atualização da tela, seja 60 ou 120 Hz, já no instante em que ela vai aparecer.
     @objc private func step(_ link: CADisplayLink) {
-        let dt = max(link.targetTimestamp - link.timestamp, 1.0 / 240)
-        let k = CGFloat(1 - exp(-dt / 0.022))
-        shown = CGPoint(x: shown.x + (target.x - shown.x) * k, y: shown.y + (target.y - shown.y) * k)
-        if abs(target.x - shown.x) < 0.2 && abs(target.y - shown.y) < 0.2 {
-            shown = target
-            link.isPaused = true
-        }
+        let next = motion.position(at: link.targetTimestamp)
+        if motion.settled(at: link.targetTimestamp) { link.isPaused = true }
+        guard abs(next.x - shown.x) > 0.05 || abs(next.y - shown.y) > 0.05 else { return }
+        shown = next
         place()
+        onFrame?(next)
     }
 
     private func place() {

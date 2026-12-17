@@ -57,3 +57,50 @@ struct LineLock {
         return start + line * height
     }
 }
+
+/// Leva leituras irregulares da câmera ao ritmo da tela.
+/// Mostra a posição de 0,6 quadro atrás: quase sempre entre duas leituras reais, o que dá movimento contínuo.
+/// O trecho que falta é previsto, e a previsão some quando a mão freia, para o cursor não passar do ponto.
+struct CursorMotion {
+    private var samples: [(t: Double, p: CGPoint)] = []
+    private var interval = 1.0 / 30
+
+    mutating func reset(to point: CGPoint, at time: Double) { samples = [(time, point)] }
+
+    mutating func push(_ point: CGPoint, at time: Double) {
+        if let last = samples.last {
+            let dt = time - last.t
+            guard dt > 0.001 else { samples[samples.count - 1].p = point; return }
+            if dt < 0.12 { interval += 0.1 * (dt - interval) } else { samples = [(time - interval, last.p)] }
+        }
+        samples.append((time, point))
+        if samples.count > 4 { samples.removeFirst() }
+    }
+
+    func position(at time: Double) -> CGPoint {
+        guard let last = samples.last else { return .zero }
+        let t = time - 0.6 * interval
+        guard samples.count > 1 else { return last.p }
+        if t <= last.t {
+            for i in stride(from: samples.count - 1, to: 0, by: -1) where t >= samples[i - 1].t {
+                let a = samples[i - 1], b = samples[i], k = CGFloat((t - a.t) / (b.t - a.t))
+                return CGPoint(x: a.p.x + (b.p.x - a.p.x) * k, y: a.p.y + (b.p.y - a.p.y) * k)
+            }
+            return samples[0].p
+        }
+        guard samples.count > 2 else { return last.p }
+        let a = samples[samples.count - 3], b = samples[samples.count - 2]
+        let v0 = CGPoint(x: (b.p.x - a.p.x) / (b.t - a.t), y: (b.p.y - a.p.y) / (b.t - a.t))
+        let v1 = CGPoint(x: (last.p.x - b.p.x) / (last.t - b.t), y: (last.p.y - b.p.y) / (last.t - b.t))
+        guard v0.x * v1.x + v0.y * v1.y > 0 else { return last.p }
+        let trust = min(1, hypot(v1.x, v1.y) / hypot(v0.x, v0.y))
+        let ahead = CGFloat(min(t - last.t, interval)) * trust * trust
+        return CGPoint(x: last.p.x + v1.x * ahead, y: last.p.y + v1.y * ahead)
+    }
+
+    /// Nada mais a mostrar até a próxima leitura.
+    func settled(at time: Double) -> Bool {
+        guard let last = samples.last else { return true }
+        return time - last.t > 0.15
+    }
+}

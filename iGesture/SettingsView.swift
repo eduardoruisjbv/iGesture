@@ -144,6 +144,11 @@ private struct GesturesPage: View {
             row("arrow.up.left.and.arrow.down.right", "Zoom", "Pince com as duas e afaste ou aproxime")
             row("macwindow.on.rectangle", "Mostrar a mesa", "Duas palmas abertas por meio segundo. Repita para voltar")
         }
+        Section("Siri") {
+            row("waveform", "Chamar a Siri", "Polegar e mínimo esticados, como um telefone")
+            Text("A Siri, o Spotlight e o app Atalhos também aceitam \u{201C}Ligar o iGesture\u{201D} e \u{201C}Desligar o iGesture\u{201D}.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         Section {
             Button("Praticar no tutorial…") { Windows.shared.show(.tutorial) }
         }

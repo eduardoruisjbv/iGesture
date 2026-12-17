@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 struct ContentView: View {
@@ -35,17 +36,17 @@ struct ContentView: View {
                     adjustments
                     Spacer(minLength: 0)
                     recording
+                    if !camera.report.isEmpty { Text(camera.report).font(.caption.monospacedDigit()) }
                 }
                 .frame(width: 270)
             }
-            if !camera.report.isEmpty { Text(camera.report).font(.callout.monospacedDigit()) }
             if let notice = camera.notice {
                 Text(notice).font(.callout).foregroundStyle(.orange)
             }
             footer
         }
         .padding(20)
-        .frame(minWidth: 900, minHeight: 740)
+        .frame(minWidth: 900, minHeight: 620)
         .onExitCommand {
             if camera.state == .running { camera.pause() } else if active { camera.stop() }
         }
@@ -161,10 +162,8 @@ private struct Playground: View {
                     targetView(target, test: test, size: size)
                 }
                 if camera.state == .running && !camera.global {
-                    Circle()
-                        .fill(camera.engaged ? (live.now.pressed ? Color.green : Color.yellow) : Color.gray)
-                        .frame(width: live.now.pressed ? 12 : 18, height: live.now.pressed ? 12 : 18)
-                        .position(live.now.cursor)
+                    VirtualCursor(live: live, color: camera.engaged ? (live.now.pressed ? .green : .yellow) : .gray,
+                                  size: live.now.pressed ? 12 : 18)
                 }
                 VStack {
                     Text(hint).font(.headline).foregroundStyle(.white)
@@ -195,6 +194,22 @@ private struct Playground: View {
             .fill(Color.cyan)
             .frame(width: target.size, height: target.size)
             .position(test.grabbed ? live.now.cursor : center)
+    }
+}
+
+/// O cursor de treino, redesenhado a cada atualização da tela e não a cada quadro da câmera.
+struct VirtualCursor: View {
+    let live: LiveFeed
+    let color: Color
+    let size: CGFloat
+
+    var body: some View {
+        TimelineView(.animation) { _ in
+            Circle().fill(color)
+                .overlay(Circle().stroke(.white.opacity(0.6)))
+                .frame(width: size, height: size)
+                .position(live.motion.position(at: CACurrentMediaTime()))
+        }
     }
 }
 
