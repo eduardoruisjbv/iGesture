@@ -141,8 +141,8 @@ struct TutorialView: View {
                 Text(hint ?? step.detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
                 if step == .zoom, camera.engaged, !tutorial.celebrating {
                     HStack(spacing: 24) {
-                        pinchState("Uma mão", live.now.pressed || live.now.zooming)
-                        pinchState("Outra mão", live.now.helping)
+                        pinchState("Esquerda", live.now.leftPinched)
+                        pinchState("Direita", live.now.rightPinched)
                     }
                 }
                 ProgressView(value: step == .palm ? max(live.now.palmProgress, tutorial.progress) : tutorial.progress).frame(width: 160)
@@ -166,7 +166,10 @@ struct TutorialView: View {
     private var hint: String? {
         if camera.state != .running { return "Ligando a câmera…" }
         if tutorial.step != .palm, !camera.engaged, !tutorial.celebrating { return "Mostre a palma aberta para continuar." }
-        if tutorial.step == .zoom, live.now.hands.count < 2, !tutorial.celebrating { return "Só vejo uma mão. Traga a outra para a frente da câmera." }
+        if tutorial.step == .zoom, !tutorial.celebrating {
+            if live.now.zooming { return "Isso. Agora afaste ou aproxime as mãos." }
+            if live.now.hands.count < 2 { return "Só vejo uma mão. Traga a outra para a frente da câmera." }
+        }
         return nil
     }
 }

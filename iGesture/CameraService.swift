@@ -24,6 +24,8 @@ final class LiveFeed: ObservableObject {
         var mode = PointerEngine.Mode.none
         var helping = false
         var zooming = false
+        var leftPinched = false
+        var rightPinched = false
         var palmProgress = 0.0
         var pinchDistance: Double?
         var cursor = CGPoint(x: 200, y: 200)
@@ -489,6 +491,8 @@ final class CameraService: ObservableObject {
         next.mode = engine.pointer.mode
         next.helping = engine.helper.pinched
         next.zooming = engine.zooming
+        next.leftPinched = engine.zoom.left.closed
+        next.rightPinched = engine.zoom.right.closed
         next.palmProgress = engine.pointer.palmProgress
         next.pinchDistance = engine.pointer.pinchDistance
         next.captureMs = frame.captureDelay.map { $0 * 1000 }

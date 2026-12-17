@@ -220,6 +220,46 @@ for (name, lag) in [("ao mesmo tempo", 0), ("a direita antes", 5), ("a esquerda 
         check(zoomed(out) > 0.4 && !clicks.contains(.rightClick) && clicks.count <= 2, "zoom pinçando \(name), \(st.name) (\(Int(exp(zoomed(out)) * 100))%) \(clicks.count > 2 ? "\(clicks)" : "")")
     }
 }
+// Zoom como as pessoas fazem: levantam as duas mãos, sem apontar antes, e a câmera falha de vez em quando
+func twoHanded(_ st: Style, wait: Double, drop: (Int) -> Int?, swap: Bool = false, start: Double = 0) -> (zoom: Double, other: [GestureEvent]) {
+    var v = engagedRig()
+    func pair(_ c: Double, _ spread: Double, _ k: Int) -> [Hand] {
+        var h = [natural(c, st, x: 0.85 + spread), natural(c, st, x: 0.55 - spread, side: .left)]
+        if swap && k % 2 == 0 { h.reverse() }
+        if let d = drop(k) { h.remove(at: d) }
+        return h
+    }
+    _ = v.run(wait) { _ in pair(start, 0, 1) }
+    var all: [GestureEvent] = [], k = 0
+    func go(_ n: Int, _ c: (Double) -> Double, _ s: (Double) -> Double) {
+        for i in 0..<n { let q = Double(i + 1) / Double(n); all += v.run(1.0 / 30) { _ in pair(c(q), s(q), k) }; k += 1 }
+    }
+    go(6, { max(start, $0) }, { _ in 0 }); go(6, { _ in 1 }, { _ in 0 }); go(24, { _ in 1 }, { 0.2 * $0 })
+    go(6, { 1 - $0 }, { _ in 0.2 }); go(8, { _ in 0 }, { _ in 0.2 })
+    return (zoomed(all), actions(all).filter { if case .zoom = $0 { return false }; return true })
+}
+let none: (Int) -> Int? = { _ in nil }
+r = engagedRig()
+_ = r.still(0.4, natural(0, styles[0], x: 0.85), natural(0, styles[0], x: 0.55, side: .left))
+let hold = r.run(14) { _ in [0.85, 0.55].map { x in
+    let h = natural(1, styles[0], x: x, side: x > 0.7 ? .right : .left)
+    return Hand(side: h.side, landmarks: h.landmarks.map { HandLandmark(joint: $0.joint, position: CGPoint(x: $0.position.x + .random(in: -0.0017...0.0017), y: $0.position.y + .random(in: -0.003...0.003)), confidence: 0.9) })
+} }
+check(abs(zoomed(hold)) < 0.05 && !hold.contains(.disengaged), "mãos paradas em pinça por 14 s não ampliam nem desligam")
+let curled = styles[0], spreadOut = styles[1]
+for (name, result) in [
+    ("depois de 4 s sem apontar", twoHanded(curled, wait: 4, drop: none)),
+    ("com os dedos abertos, sem apontar", twoHanded(spreadOut, wait: 0.4, drop: none)),
+    ("com as mãos trocando de ordem", twoHanded(curled, wait: 1, drop: none, swap: true)),
+    ("perdendo uma mão por instantes", twoHanded(curled, wait: 1, drop: { $0 % 9 < 2 ? $0 % 2 : nil })),
+    ("perdendo a mão por 0,3 s no meio", twoHanded(curled, wait: 1, drop: { (20..<29).contains($0) ? 1 : nil })),
+    ("chegando já pinçadas", twoHanded(curled, wait: 1, drop: none, start: 1)),
+    ("sem encostar de todo", twoHanded(Style(name: "", contact: 0.36), wait: 1, drop: none))
+] {
+    check(result.zoom > 0.3 && result.other.allSatisfy { $0 == .up || $0 == .down(count: 1) } && result.other.count <= 2,
+          "zoom \(name) (\(Int(exp(result.zoom) * 100))%) \(result.other.isEmpty ? "" : "\(result.other)")")
+}
+
 r = engagedRig()
 _ = r.still(0.3, hand(two), helper(1.2))
 let both0 = r.still(0.2, hand(two, pinch: 0.2), helper(0.2))

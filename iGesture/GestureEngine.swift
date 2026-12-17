@@ -189,6 +189,11 @@ struct PinchDetector {
         approaching = false
     }
 
+    /// Assume a pinça já fechada.
+    mutating func hold(at time: TimeInterval) {
+        if !closed { close(value ?? enter, at: time) }
+    }
+
     mutating func release() {
         closed = false
         armed = true
@@ -244,6 +249,9 @@ struct PointerEngine {
         palmSince = nil
         palmProgress = 0
     }
+
+    /// Outro gesto em andamento: não é hora de desligar por falta de uso.
+    mutating func keepAwake(at time: TimeInterval) { lastActive = time }
 
     /// Outra mão ou outra câmera: continua o estado, mas não compara posições.
     mutating func restartMotion() {
@@ -431,6 +439,10 @@ struct PointerEngine {
     }
 }
 
+extension GestureEvent {
+    var isDown: Bool { if case .down = self { return true }; return false }
+}
+
 /// A outra mão: pinça rápida é clique direito, pinça e movimento é rolagem.
 struct HelperEngine {
     var settings = GestureSettings()
@@ -477,6 +489,88 @@ struct HelperEngine {
     init(settings: GestureSettings = GestureSettings()) { self.settings = settings }
 }
 
+/// Zoom com as duas mãos. Não depende de quem aponta nem de um clique: olha as duas por igual,
+/// separadas pela posição, e aguenta a câmera perder uma delas por um instante.
+struct ZoomEngine {
+    var enter = 0.36
+    private(set) var active = false
+    private(set) var left = PinchDetector(), right = PinchDetector()
+    private var seenBoth: TimeInterval = -9
+    private var closedSince: TimeInterval?
+    private var span: Double?
+    private var anchor = 0.0
+    private var palm: Double?
+    private var ended: TimeInterval = -9
+
+    /// Uma das mãos está fechando e a outra também se aproxima: o clique espera para ver se é zoom.
+    func likely(at time: TimeInterval) -> Bool {
+        guard time - seenBoth < 0.2 else { return false }
+        func near(_ p: PinchDetector) -> Bool { p.closed || (p.value ?? 9) < enter + 0.22 }
+        return near(left) && near(right)
+    }
+    /// Logo depois do zoom, abrir as mãos não pode virar clique.
+    func cooling(at time: TimeInterval) -> Bool { active || time - ended < 0.35 }
+
+    mutating func update(_ poses: [HandPose], engaged: Bool, at time: TimeInterval) -> Double? {
+        guard engaged else { self = ZoomEngine(enter: enter); return nil }
+        guard poses.count >= 2 else {
+            if time - seenBoth > 0.6 { finish(at: time) }
+            return nil
+        }
+        let gap = time - seenBoth
+        seenBoth = time
+        let pair = poses.sorted { $0.center.x < $1.center.x }
+        // Duas pinças juntas dificilmente são acaso, então o limite é mais generoso que o do clique.
+        left.enter = enter + 0.08
+        right.enter = enter + 0.08
+        left.update(pair[0].thumbIndex, tucked: pair[0].indexTucked, allowed: pair[0].quality >= 0.35, at: time)
+        right.update(pair[1].thumbIndex, tucked: pair[1].indexTucked, allowed: pair[1].quality >= 0.35, at: time)
+
+        // Mãos que já chegaram pinçadas nunca foram vistas abertas. Vale depois de um instante assim.
+        let shut = [pair[0], pair[1]].allSatisfy { ($0.thumbIndex ?? 9) < enter + 0.05 && !$0.indexTucked && $0.quality >= 0.5 }
+        closedSince = shut ? closedSince ?? time : nil
+        if !active, let since = closedSince, time - since > 0.15 {
+            left.hold(at: time)
+            right.hold(at: time)
+        }
+
+        guard left.closed && right.closed else {
+            if active { finish(at: time) }
+            return nil
+        }
+        let size = (pair[0].palm + pair[1].palm) / 2
+        palm = palm.map { $0 + 0.1 * (size - $0) } ?? size
+        let now = max(hypot(pair[1].center.x - pair[0].center.x, pair[1].center.y - pair[0].center.y) / palm!, 0.2)
+        guard active, let last = span, gap < 0.15 else {
+            // Começo, ou volta de uma falha: continua daqui, sem salto.
+            active = true
+            span = now
+            anchor = now
+            return nil
+        }
+        let next = last + 0.5 * (now - last)
+        span = next
+        // Mãos paradas tremem. Só conta o que passa de 1,5% da distância.
+        let drift = log(next / anchor)
+        guard abs(drift) > 0.015 else { return nil }
+        let amount = drift - (drift > 0 ? 0.015 : -0.015)
+        anchor = next / exp(drift > 0 ? 0.015 : -0.015)
+        return amount
+    }
+
+    private mutating func finish(at time: TimeInterval) {
+        if active { ended = time }
+        active = false
+        span = nil
+        palm = nil
+        closedSince = nil
+        left = PinchDetector()
+        right = PinchDetector()
+    }
+
+    init(enter: Double = 0.36) { self.enter = enter }
+}
+
 /// Decide qual mão aponta, qual ajuda, e junta os eventos das duas.
 struct GestureEngine {
     var settings = GestureSettings() {
@@ -489,14 +583,14 @@ struct GestureEngine {
     private var side: Side?
     private var seen: TimeInterval = 0
     private var takeover = 0
+    private(set) var zoom = ZoomEngine()
     private var pendingDown: (event: GestureEvent, time: TimeInterval)?
-    private var span: Double?
     /// O clique desta pinça foi trocado por zoom: nada mais dela chega ao cursor.
     private var muted = false
     private var palmsSince: TimeInterval?
     private var palmsLatched = false
 
-    var zooming: Bool { span != nil }
+    var zooming: Bool { zoom.active }
     var engaged: Bool { pointer.engaged }
     var pressed: Bool { pointer.pressed }
 
@@ -534,15 +628,16 @@ struct GestureEngine {
         var events = pointer.update(pose, at: time)
         if let desktop = palms(bothPalms, at: time) { events.append(desktop) }
 
-        let wasZooming = zooming
+        zoom.enter = settings.pinchEnter
+        let amount = zoom.update(poses, engaged: pointer.engaged, at: time)
         if pointer.engaged && main != nil {
             let extra = helper.update(other, at: time)
-            // Com o botão pressionado a outra mão só serve para o zoom.
-            if !pointer.pressed && !wasZooming { events += extra }
-        } else {
+            // Com o botão pressionado, ou com um zoom a caminho, a outra mão não rola nem clica.
+            if zoom.cooling(at: time) || zoom.likely(at: time) { helper.consume() } else if !pointer.pressed { events += extra }
+        } else if main != nil || time - seen > 0.35 {
             helper = HelperEngine(settings: settings)
         }
-        return zoom(events, pose, other, at: time)
+        return settle(events, amount, at: time)
     }
 
     /// Duas palmas abertas por um instante: mostra a mesa. Repetir traz as janelas de volta.
@@ -554,46 +649,33 @@ struct GestureEngine {
         }
         let since = palmsSince ?? time
         palmsSince = since
-        guard !palmsLatched, time - since >= 0.7 else { return nil }
+        guard !palmsLatched, time - since >= 0.9 else { return nil }
         palmsLatched = true
         return .showDesktop
     }
 
-    /// As duas mãos em pinça: afastar amplia, aproximar reduz.
-    /// Se a outra mão está pronta para pinçar, o clique espera um instante para não sair junto.
-    private mutating func zoom(_ events: [GestureEvent], _ pose: HandPose?, _ other: HandPose?,
-                               at time: TimeInterval) -> [GestureEvent] {
-        if let last = span {
-            guard pointer.pressed, helper.pinched, let pose, let other else {
-                if !pointer.pressed || !helper.pinched {
-                    span = nil
-                    muted = pointer.pressed
-                }
-                return events.filter { $0 == .disengaged }
-            }
-            let now = Self.distance(pose, other)
-            span = last + 0.5 * (now - last)
-            let amount = log((last + 0.5 * (now - last)) / last)
-            return abs(amount) < 0.0005 ? [] : [.zoom(amount * 1.6)]
-        }
-        if muted {
-            muted = pointer.pressed && !helper.pinched
-            if !helper.pinched || !pointer.pressed { return events.filter { $0 == .disengaged } }
-            // A outra mão pinçou de novo: volta ao zoom.
-            if let pose, let other { span = Self.distance(pose, other) }
-            return []
-        }
-        if pointer.pressed, helper.pinched, let pose, let other, !events.contains(.up) {
-            let started = pendingDown != nil || events.contains { if case .down = $0 { return true }; return false }
+    /// Decide entre clique e zoom. Um clique com a outra mão quase pinçando espera um instante.
+    private mutating func settle(_ events: [GestureEvent], _ amount: Double?, at time: TimeInterval) -> [GestureEvent] {
+        let essential = events.filter { $0 == .disengaged }
+        if zoom.active {
+            pointer.keepAwake(at: time)
+            var out = essential
+            // Se o clique já tinha saído, solta antes de ampliar.
+            if pointer.pressed && pendingDown == nil && !muted && !events.contains(where: \.isDown) { out.append(.up) }
+            if events.contains(.up) && pendingDown == nil && !muted { out.append(.up) }
             pendingDown = nil
-            helper.consume()
-            span = Self.distance(pose, other)
-            // Se o clique já saiu, solta antes de ampliar.
-            return started ? [] : [.up]
+            muted = pointer.pressed
+            if let amount { out.append(.zoom(amount * 1.6)) }
+            return out
+        }
+        if muted || zoom.cooling(at: time) {
+            let wasDown = events.contains(where: \.isDown)
+            muted = pointer.pressed && (muted || wasDown)
+            return essential
         }
         var out: [GestureEvent] = []
         for event in events {
-            if case .down = event, helper.poised {
+            if event.isDown, zoom.likely(at: time) || helper.poised {
                 pendingDown = (event, time)
                 continue
             }
@@ -608,10 +690,6 @@ struct GestureEngine {
             pendingDown = nil
         }
         return out
-    }
-
-    private static func distance(_ a: HandPose, _ b: HandPose) -> Double {
-        max(hypot(a.center.x - b.center.x, a.center.y - b.center.y) / ((a.palm + b.palm) / 2), 0.2)
     }
 
     private func pick(_ poses: [HandPose], at time: TimeInterval) -> Int? {
@@ -631,7 +709,7 @@ struct GestureEngine {
     /// Solta o que estiver pressionado e volta ao estado desligado.
     mutating func reset() -> [GestureEvent] {
         var events: [GestureEvent] = []
-        if pointer.pressed && pendingDown == nil && span == nil && !muted { events.append(.up) }
+        if pointer.pressed && pendingDown == nil && !muted { events.append(.up) }
         if pointer.engaged { events.append(.disengaged) }
         let keep = settings
         self = GestureEngine()
