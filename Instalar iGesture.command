@@ -8,7 +8,8 @@ fail() { echo; echo "PAROU: $1"; echo "Detalhes em $LOG"; exit 1; }
 
 echo "1/3 Testando a lógica dos gestos..."
 xcrun swiftc -swift-version 5 -module-cache-path "$PWD/DerivedData/ModuleCache.noindex" \
-  iGesture/HandLandmark.swift iGesture/GestureEngine.swift iGesture/TargetTest.swift \
+  iGesture/HandLandmark.swift iGesture/GestureEngine.swift iGesture/CameraSelector.swift \
+  iGesture/DisplayMap.swift iGesture/TargetTest.swift \
   iGesture/SessionRecorder.swift Checks/main.swift -o DerivedData/GestureCheck >> "$LOG" 2>&1 \
   || { tail -20 "$LOG"; fail "a lógica não compilou"; }
 DerivedData/GestureCheck >> "$LOG" 2>&1 || { tail -30 "$LOG"; fail "um teste falhou"; }

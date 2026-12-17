@@ -30,6 +30,8 @@ struct ContentView: View {
                 Playground(camera: camera, live: camera.live)
                 VStack(alignment: .leading, spacing: 14) {
                     CameraPanel(camera: camera, live: camera.live)
+                    cameraList
+                    MonitorMap(map: camera.displays)
                     adjustments
                     Spacer(minLength: 0)
                     recording
@@ -42,7 +44,7 @@ struct ContentView: View {
             footer
         }
         .padding(20)
-        .frame(minWidth: 860, minHeight: 600)
+        .frame(minWidth: 900, minHeight: 740)
         .onExitCommand {
             if camera.state == .running { camera.pause() } else if active { camera.stop() }
         }
@@ -69,6 +71,16 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
         }
         .controlSize(.large)
+    }
+
+    private var cameraList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Câmeras").font(.caption)
+            ForEach(camera.cameras) { item in
+                Toggle(item.name, isOn: Binding(get: { camera.enabled.contains(item.id) },
+                                                set: { camera.setCamera(item.id, on: $0) }))
+            }
+        }
     }
 
     private var adjustments: some View {
@@ -101,6 +113,7 @@ struct ContentView: View {
                 Button("Fechar teste") { camera.closeTest() }
             }
             Spacer()
+            Text(camera.usage).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             if camera.global {
                 Button("Desligar controle do Mac") { camera.disableGlobal() }.tint(.orange)
             } else {
@@ -122,16 +135,16 @@ private struct Playground: View {
         if camera.paused { return "Pausado" }
         if !camera.engaged { return "Mostre a palma aberta e parada por meio segundo" }
         if camera.global { return "Controlando o Mac. Esc pausa." }
-        guard let test = camera.test else { return "Aponte para mover, pince para clicar" }
+        guard let test = camera.test else { return "Aponte com dois dedos para mover, pince para clicar" }
         guard let target = test.current else {
             return String(format: "Teste concluído: %d erros, média de %.1f s por alvo", test.totalMisses, test.averageSeconds)
         }
         switch target.kind {
         case .click: return "Clique no alvo: pince e solte"
         case .double: return "Clique duplo: duas pinças rápidas"
-        case .right: return "Clique direito: polegar com o dedo médio"
+        case .right: return "Clique direito: polegar com o dedo médio, ou pinça rápida da outra mão"
         case .drag: return "Pince o alvo, leve até o círculo tracejado e solte"
-        case .scroll: return "Role: indicador e médio juntos, para cima ou para baixo"
+        case .scroll: return "Role: três dedos para cima ou para baixo, ou pinça da outra mão em movimento"
         }
     }
 
@@ -201,22 +214,22 @@ private struct CameraPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88))
-                if let frame = live.now.frame {
+                if let image = live.now.image {
                     ZStack {
-                        Image(decorative: frame.image, scale: 1).resizable()
-                        HandOverlay(landmarks: frame.landmarks)
+                        Image(decorative: image, scale: 1).resizable()
+                        HandOverlay(hands: live.now.hands)
                     }
-                    .aspectRatio(frame.aspect, contentMode: .fit)
+                    .aspectRatio(live.now.aspect, contentMode: .fit)
                     .scaleEffect(x: -1, y: 1)
                 }
             }
-            .frame(width: 270, height: 202)
+            .frame(width: 270, height: 152)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             ProgressView(value: live.now.palmProgress)
             HStack {
                 Circle().fill(camera.engaged ? Color.green : Color.gray).frame(width: 8, height: 8)
                 Text(camera.engaged ? "Ligado" : "Desligado").bold()
-                Text(mode).foregroundStyle(.secondary)
+                Text(mode + (live.now.helping ? " + outra mão" : "")).foregroundStyle(.secondary)
             }
             .font(.callout)
             Text(numbers).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -225,13 +238,43 @@ private struct CameraPanel: View {
 
     private var numbers: String {
         let pinch = live.now.pinchDistance.map { String(format: "%.2f", $0) } ?? "sem leitura"
-        let latency = live.now.latency.map { String(format: "%.0f ms", $0) } ?? "sem leitura"
-        return String(format: "%.0f quadros/s", live.now.fps) + " · atraso \(latency) · pinça \(pinch)"
+        let capture = live.now.captureMs.map { String(format: "%.0f", $0) } ?? "?"
+        return live.now.camera + String(format: "\n%.0f quadros/s · mãos: %d · pinça ", live.now.fps, live.now.hands.count) + pinch
+            + "\natraso: câmera \(capture) ms" + String(format: " + visão %.0f ms", live.now.visionMs)
+    }
+}
+
+/// Os monitores na arrumação real.
+private struct MonitorMap: View {
+    let map: DisplayMap
+
+    var body: some View {
+        let all = map.bounds
+        let scale = all.width > 0 ? min(270 / all.width, 80 / all.height) : 0
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Monitores").font(.caption)
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(map.screens.enumerated()), id: \.offset) { _, screen in
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color.secondary)
+                        .overlay {
+                            VStack(spacing: 0) {
+                                Text(screen.name).lineLimit(1)
+                                Text("\(Int(screen.frame.width)) × \(Int(screen.frame.height))")
+                            }
+                            .font(.system(size: 9)).padding(2)
+                        }
+                        .frame(width: screen.frame.width * scale - 2, height: screen.frame.height * scale - 2)
+                        .offset(x: (screen.frame.minX - all.minX) * scale, y: (screen.frame.minY - all.minY) * scale)
+                }
+            }
+            .frame(width: 270, height: 80, alignment: .topLeading)
+        }
     }
 }
 
 private struct HandOverlay: View {
-    let landmarks: [HandLandmark]
+    let hands: [Hand]
     private static let fingers: [[Joint]] = [
         [.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip],
         [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip],
@@ -242,8 +285,14 @@ private struct HandOverlay: View {
 
     var body: some View {
         Canvas { context, size in
+            for hand in hands { draw(hand, in: &context, size: size) }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func draw(_ hand: Hand, in context: inout GraphicsContext, size: CGSize) {
             var points: [Joint: CGPoint] = [:]
-            for l in landmarks where l.confidence >= 0.3 {
+            for l in hand.landmarks where l.confidence >= 0.3 {
                 points[l.joint] = CGPoint(x: l.position.x * size.width, y: l.position.y * size.height)
             }
             for finger in Self.fingers {
@@ -258,7 +307,5 @@ private struct HandOverlay: View {
             for p in points.values {
                 context.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)), with: .color(.white))
             }
-        }
-        .allowsHitTesting(false)
     }
 }

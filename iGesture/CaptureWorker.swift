@@ -1,0 +1,172 @@
+import AVFoundation
+import CoreImage
+import Vision
+import os
+
+struct CameraFrame {
+    let camera: String
+    let time: TimeInterval
+    /// Segundos entre a captura e a chegada do quadro, e depois no reconhecimento.
+    let captureDelay: Double?
+    let visionTime: Double
+    let aspect: Double
+    let hands: [Hand]
+    let image: CGImage?
+}
+
+enum WorkerStatus: Equatable { case running, failed(String) }
+
+/// Uma câmera. Sessão e Vision ficam presos à fila serial; só `control` e o semáforo cruzam filas.
+final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    struct Control {
+        var cancelled = false
+        /// Intervalo mínimo entre reconhecimentos. Zero usa todos os quadros.
+        var interval = 0.0
+        var preview = false
+    }
+
+    private static let names: [VNHumanHandPoseObservation.JointName: Joint] = [
+        .wrist: .wrist,
+        .thumbCMC: .thumbCMC, .thumbMP: .thumbMP, .thumbIP: .thumbIP, .thumbTip: .thumbTip,
+        .indexMCP: .indexMCP, .indexPIP: .indexPIP, .indexDIP: .indexDIP, .indexTip: .indexTip,
+        .middleMCP: .middleMCP, .middlePIP: .middlePIP, .middleDIP: .middleDIP, .middleTip: .middleTip,
+        .ringMCP: .ringMCP, .ringPIP: .ringPIP, .ringDIP: .ringDIP, .ringTip: .ringTip,
+        .littleMCP: .littleMCP, .littlePIP: .littlePIP, .littleDIP: .littleDIP, .littleTip: .littleTip
+    ]
+
+    let id: String
+    private let device: AVCaptureDevice
+    private let queue: DispatchQueue
+    private let control = OSAllocatedUnfairLock(initialState: Control())
+    private let session = AVCaptureSession()
+    private let output = AVCaptureVideoDataOutput()
+    private let request = VNDetectHumanHandPoseRequest()
+    private var context: CIContext?
+    private let update: @MainActor (WorkerStatus) -> Void
+    private let deliver: @MainActor (CameraFrame) -> Void
+    private let deliverySlot = DispatchSemaphore(value: 1)
+    private var observers: [NSObjectProtocol] = []
+    private var lastRun = 0.0
+    private var lastImage = 0.0
+
+    init(device: AVCaptureDevice, update: @escaping @MainActor (WorkerStatus) -> Void,
+         deliver: @escaping @MainActor (CameraFrame) -> Void) {
+        id = device.uniqueID
+        self.device = device
+        queue = DispatchQueue(label: "iGesture.camera", qos: .userInteractive)
+        self.update = update
+        self.deliver = deliver
+        super.init()
+        request.maximumHandCount = 2
+    }
+
+    func set(interval: Double, preview: Bool) {
+        control.withLock {
+            $0.interval = interval
+            $0.preview = preview
+        }
+    }
+
+    func start() { queue.async { self.open() } }
+
+    func stop(then done: @escaping @MainActor () -> Void) {
+        control.withLock { $0.cancelled = true }
+        queue.async {
+            for observer in self.observers { NotificationCenter.default.removeObserver(observer) }
+            self.observers.removeAll()
+            self.output.setSampleBufferDelegate(nil, queue: nil)
+            self.session.stopRunning()
+            DispatchQueue.main.async { done() }
+        }
+    }
+
+    private var cancelled: Bool { control.withLock { $0.cancelled } }
+
+    private func publish(_ status: WorkerStatus) {
+        DispatchQueue.main.async { self.update(status) }
+    }
+
+    private func open() {
+        guard !cancelled else { return }
+        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
+            return publish(.failed("Não foi possível abrir a câmera."))
+        }
+        session.beginConfiguration()
+        session.addInput(input)
+        if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
+        guard session.canAddOutput(output) else {
+            session.commitConfiguration()
+            return publish(.failed("Não foi possível configurar a câmera."))
+        }
+        output.alwaysDiscardsLateVideoFrames = true
+        // Formato nativo da câmera: evita converter cada quadro para RGB.
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        output.setSampleBufferDelegate(self, queue: queue)
+        session.addOutput(output)
+        if let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
+        session.commitConfiguration()
+        for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.wasInterruptedNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: session, queue: nil) {
+                [weak self] _ in self?.publish(.failed("A captura foi interrompida."))
+            })
+        }
+        guard !cancelled else { return }
+        session.startRunning()
+        publish(session.isRunning ? .running : .failed("Não foi possível iniciar a captura."))
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        let state = control.withLock { $0 }
+        let time = ProcessInfo.processInfo.systemUptime
+        guard !state.cancelled, time - lastRun >= state.interval,
+              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              deliverySlot.wait(timeout: .now()) == .success else { return }
+        lastRun = time
+        let captured = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        let delay = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - captured
+        var hands: [Hand] = []
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
+            hands = try (request.results ?? []).map { try Self.hand($0) }
+        } catch {
+            deliverySlot.signal()
+            return publish(.failed("Não foi possível analisar a imagem."))
+        }
+        let visionTime = ProcessInfo.processInfo.systemUptime - time
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        var image: CGImage?
+        if state.preview, time - lastImage > 0.09 {
+            lastImage = time
+            let small = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+            let context = self.context ?? CIContext(options: [.cacheIntermediates: false])
+            self.context = context
+            image = context.createCGImage(small, from: small.extent)
+        } else if !state.preview {
+            context = nil
+        }
+        let frame = CameraFrame(camera: id, time: time, captureDelay: (0..<1).contains(delay) ? delay : nil,
+                                visionTime: visionTime, aspect: Double(width) / Double(height), hands: hands, image: image)
+        DispatchQueue.main.async {
+            self.deliver(frame)
+            self.deliverySlot.signal()
+        }
+    }
+
+    private static func hand(_ observation: VNHumanHandPoseObservation) throws -> Hand {
+        let landmarks: [HandLandmark] = try observation.recognizedPoints(.all).compactMap { name, point in
+            guard point.confidence > 0, let joint = names[name] else { return nil }
+            return HandLandmark(joint: joint, position: CGPoint(x: point.x, y: 1 - point.y), confidence: point.confidence)
+        }
+        let side: Side?
+        switch observation.chirality {
+        case .left: side = .left
+        case .right: side = .right
+        default: side = nil
+        }
+        return Hand(side: side, landmarks: landmarks)
+    }
+}

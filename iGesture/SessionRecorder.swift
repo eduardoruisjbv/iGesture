@@ -3,20 +3,44 @@ import CoreGraphics
 #endif
 import Foundation
 
-/// Uma linha de gravação: só coordenadas da mão, nunca imagem.
-struct RecordedFrame: Codable {
-    let t: Double
-    let aspect: Double
+struct RecordedHand: Codable {
+    let side: Side?
     let joints: [String: [Double]]
-    let events: [String]
-    let engaged: Bool
-    let latencyMs: Double?
 
-    var landmarks: [HandLandmark] {
+    init(_ hand: Hand) {
+        side = hand.side
+        var j: [String: [Double]] = [:]
+        for l in hand.landmarks { j[l.joint.rawValue] = [Double(l.position.x), Double(l.position.y), Double(l.confidence)] }
+        joints = j
+    }
+
+    var hand: Hand { Hand(side: side, landmarks: Self.landmarks(joints)) }
+
+    static func landmarks(_ joints: [String: [Double]]) -> [HandLandmark] {
         joints.compactMap { name, v in
             guard let joint = Joint(rawValue: name), v.count == 3 else { return nil }
             return HandLandmark(joint: joint, position: CGPoint(x: v[0], y: v[1]), confidence: Float(v[2]))
         }
+    }
+}
+
+/// Uma linha de gravação: só coordenadas da mão, nunca imagem.
+struct RecordedFrame: Codable {
+    let t: Double
+    let aspect: Double
+    var camera: String?
+    var hands: [RecordedHand]?
+    /// Formato da primeira versão, com uma mão só.
+    var joints: [String: [Double]]?
+    let events: [String]
+    let engaged: Bool
+    var captureMs: Double?
+    var visionMs: Double?
+
+    var allHands: [Hand] {
+        if let hands { return hands.map(\.hand) }
+        guard let joints, !joints.isEmpty else { return [] }
+        return [Hand(side: nil, landmarks: RecordedHand.landmarks(joints))]
     }
 }
 
