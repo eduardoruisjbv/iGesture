@@ -95,8 +95,10 @@ final class CameraService: ObservableObject {
     private var escapeMonitor: Any?
     private var deadline: Timer?
     private var activity: NSObjectProtocol?
+    /// Em repouso quase não chegam quadros, então o consumo é medido à parte.
+    private var usageTimer: Timer?
     private var lastFrame: TimeInterval?
-    private var handSeen: TimeInterval = 0
+    private var plan = PowerPlan()
     private var lastShown: TimeInterval = 0
     /// Um relógio por câmera, já começando com as medianas do último uso.
     private var clocks: [String: CameraClock] = [:]
@@ -106,7 +108,6 @@ final class CameraService: ObservableObject {
     private var trustTimer: Timer?
     private var usageTime: TimeInterval = 0
     private var usageCPU = 0.0
-    private var hiddenUsage = ""
     private let timeout: TimeInterval = 0.5
 
     init() {
@@ -200,20 +201,41 @@ final class CameraService: ObservableObject {
         }
     }
 
-    /// Só a câmera que comanda trabalha em todos os quadros. As outras vigiam, e sem mão todas descansam.
+    /// Só a câmera que comanda trabalha em todos os quadros. Sem mão no controle, todas descansam.
     private func pace() {
-        let idle = ProcessInfo.processInfo.systemUptime - handSeen > 3
-        // Desligado, basta enxergar a palma: 10 leituras por segundo em vez de 30.
-        let full = engine.engaged ? 0 : 0.09
+        let tier = plan.tier
         for (id, worker) in workers {
             let lead = selector.active == nil || selector.active == id
             if measuring {
-                worker.set(interval: 0, preview: false, slow: false, compute: compute, measuring: true)
-            } else {
-                worker.set(interval: idle ? 0.16 : (lead ? full : 0.18), preview: windowOpen && lead,
-                           slow: idle || !engine.engaged, compute: compute)
+                worker.set(interval: 0, preview: false, tier: .full, compute: compute, measuring: true)
+                continue
             }
+            let interval: Double
+            switch tier {
+            case .full: interval = lead ? 0 : 0.18
+            case .watching: interval = lead ? 0.09 : 0.18
+            case .resting: interval = 0.3
+            }
+            worker.set(interval: interval, preview: windowOpen && lead, tier: tier, compute: compute)
         }
+    }
+
+    private func updatePlan(_ hands: [Hand], aspect: Double, at now: TimeInterval) {
+        let engaged = engine.engaged
+        let palm = !engaged && hands.contains { HandPose($0, aspect: aspect)?.looksOpen == true }
+        let before = plan.tier
+        let tier = plan.update(engaged: engaged, palm: palm, windowOpen: windowOpen, at: now)
+        guard tier != before else { return }
+        holdActivity(tier)
+        usageTime = 0
+    }
+
+    /// Prioridade máxima só com a mão no controle. Nos outros níveis o macOS pode economizar.
+    private func holdActivity(_ tier: PowerPlan.Tier) {
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        let options: ProcessInfo.ActivityOptions = tier == .full
+            ? [.userInitiatedAllowingIdleSystemSleep, .latencyCritical] : .userInitiatedAllowingIdleSystemSleep
+        activity = ProcessInfo.processInfo.beginActivity(options: options, reason: "Rastreamento da mão")
     }
 
     func start() {
@@ -243,9 +265,16 @@ final class CameraService: ObservableObject {
 
     private func begin() {
         state = .starting
-        activity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Rastreamento da mão")
-        handSeen = ProcessInfo.processInfo.systemUptime
+        plan = PowerPlan()
+        holdActivity(.watching)
+        usageTime = 0
+        let timer = Timer(timeInterval: 11, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.measureUsage(ProcessInfo.processInfo.systemUptime) }
+        }
+        timer.tolerance = 2
+        usageTimer?.invalidate()
+        usageTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
         syncWorkers()
     }
 
@@ -259,6 +288,8 @@ final class CameraService: ObservableObject {
         deadline = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        usageTimer?.invalidate()
+        usageTimer = nil
         paused = false
         guard state != .stopping else { return }
         generation = UUID()
@@ -436,7 +467,7 @@ final class CameraService: ObservableObject {
     private func track(_ frame: CameraFrame) {
         guard state == .running else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if !frame.hands.isEmpty { handSeen = now }
+        updatePlan(frame.hands, aspect: frame.aspect, at: now)
         if measuring { visionTimes.append(frame.visionTime * 1000) }
         let quality = frame.hands.map(\.quality).max() ?? 0
         let leads = selector.report(frame.camera, quality: quality, hasHand: !frame.hands.isEmpty,
@@ -444,7 +475,8 @@ final class CameraService: ObservableObject {
         pace()
         measureUsage(now)
         guard leads else { return }
-        armDeadline()
+        // Sem mão no controle não há botão para soltar, e em repouso os quadros são raros mesmo.
+        if engine.engaged { armDeadline() } else { deadline?.invalidate(); deadline = nil }
         // Durante a medição a imagem é fixa: não há gesto a interpretar.
         guard !measuring else { return }
         var clock = clocks[frame.camera] ?? savedClock(frame.camera)
@@ -619,12 +651,11 @@ final class CameraService: ObservableObject {
     }
 
     private func measureUsage(_ now: TimeInterval) {
-        guard now - usageTime > 3 else { return }
+        guard now - usageTime > (plan.tier == .resting ? 10 : 3) else { return }
         let cpu = Self.cpuSeconds()
         if usageTime > 0 {
             let share = (cpu - usageCPU) / (now - usageTime) * 100
-            let text = String(format: "CPU %.0f%% de um núcleo · memória %.0f MB", share, Self.memoryMB())
-            if windowOpen { usage = (hiddenUsage.isEmpty ? "" : "sem janela: \(hiddenUsage) | ") + text } else { hiddenUsage = text }
+            usage = String(format: "\(plan.tier.rawValue): CPU %.1f%% de um núcleo · memória %.0f MB", share, Self.memoryMB())
         }
         usageTime = now
         usageCPU = cpu

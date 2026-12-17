@@ -312,6 +312,36 @@ check(!s.report("mac", quality: 0.9, hasHand: true, pressed: true, at: 0.21), "n
 _ = s.report("mac", quality: 0.9, hasHand: true, pressed: false, at: 0.22)
 check(s.report("mac", quality: 0.9, hasHand: true, pressed: false, at: 0.24), "vista bem melhor assume")
 
+// Consumo
+var plan = PowerPlan()
+check(plan.update(engaged: true, palm: false, windowOpen: false, at: 0) == .full, "com a mão no controle trabalha por inteiro")
+check(plan.update(engaged: false, palm: false, windowOpen: false, at: 3) == .watching, "logo depois de soltar fica atento")
+check(plan.update(engaged: false, palm: false, windowOpen: false, at: 6) == .resting, "5 s depois repousa")
+check(plan.update(engaged: false, palm: true, windowOpen: false, at: 60) == .watching, "palma à vista acorda na hora")
+check(plan.update(engaged: false, palm: false, windowOpen: false, at: 62) == .resting, "alarme falso volta ao repouso")
+var gate = MotionGate()
+let scene = (0..<336).map { UInt8(80 + $0 % 60) }
+_ = gate.open(scene, at: 0)
+check(!gate.open(scene.map { $0 &+ UInt8.random(in: 0...5) }, at: 2), "ruído da câmera não conta como movimento")
+var raised = scene
+for i in 100..<106 { raised[i] = 200 }
+check(gate.open(raised, at: 2.2) && gate.open(raised, at: 3.5), "levantar a mão acorda, e dá tempo de segurar a palma")
+check(!gate.open(raised, at: 4), "sem mais movimento, para de procurar")
+var typing = MotionGate()
+var looks = 0, beat = scene
+for k in 0..<300 {
+    beat = scene
+    for i in 250..<262 { beat[i] = k % 2 == 0 ? 60 : 200 }
+    if typing.open(beat, at: Double(k) * 0.2), k >= 100 { looks += 1 }
+}
+check(looks <= 30, "digitar não mantém a busca por mãos ligada (\(looks) buscas em 40 s)")
+for i in 100..<106 { beat[i] = 220 }
+check(typing.open(beat, at: 60), "levantar a palma enquanto digita acorda na hora")
+r = Rig()
+var woke: [GestureEvent] = []
+for k in 0..<6 { woke += r.engine.update([hand(open)], aspect: aspect, at: Double(k) * 0.4) }
+check(woke == [.engaged], "a palma liga mesmo com poucas leituras por segundo")
+
 // Monitores: principal no centro, MacBook à direita e mais baixo
 let map = DisplayMap(screens: [
     Screen(name: "Principal", frame: CGRect(x: 0, y: 0, width: 1920, height: 1080), pointsPerMM: 3.2, scale: 2),

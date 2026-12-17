@@ -46,8 +46,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         /// Intervalo mínimo entre reconhecimentos. Zero usa todos os quadros.
         var interval = 0.0
         var preview = false
-        /// Câmera a 15 quadros por segundo enquanto só espera a palma.
-        var slow = false
+        var tier = PowerPlan.Tier.watching
         var compute = Compute.auto
         /// Na medição, todos analisam a mesma imagem.
         var measuring = false
@@ -68,7 +67,10 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private let control = OSAllocatedUnfairLock(initialState: Control())
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
-    private let request = VNDetectHumanHandPoseRequest()
+    /// Some da memória quando fica muito tempo sem uso, e volta no primeiro movimento.
+    private var request: VNDetectHumanHandPoseRequest?
+    private var gate = MotionGate()
+    private var lastVision = 0.0
     private var context: CIContext?
     private let update: @MainActor (WorkerStatus) -> Void
     private let deliver: @MainActor (CameraFrame) -> Void
@@ -77,7 +79,7 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var lastRun = 0.0
     private var lastImage = 0.0
     private var compute = Compute.auto
-    private var slow = false
+    private var tier = PowerPlan.Tier.watching
     /// Duração de quadro no ritmo cheio. Inválida quer dizer o padrão da câmera.
     private var fullPace = CMTime.invalid
     private var reference: (buffer: CVPixelBuffer, hands: Int)?
@@ -90,35 +92,80 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         self.update = update
         self.deliver = deliver
         super.init()
-        request.maximumHandCount = 2
     }
 
-    func set(interval: Double, preview: Bool, slow: Bool, compute: Compute, measuring: Bool = false) {
+    func set(interval: Double, preview: Bool, tier: PowerPlan.Tier, compute: Compute, measuring: Bool = false) {
         control.withLock {
             $0.measuring = measuring
             $0.interval = interval
             $0.preview = preview
-            $0.slow = slow
+            $0.tier = tier
             $0.compute = compute
         }
     }
 
-    private func apply(_ state: Control) {
-        if state.compute != compute {
+    private func ready(_ state: Control) -> VNDetectHumanHandPoseRequest {
+        let request: VNDetectHumanHandPoseRequest
+        if let old = self.request, state.compute == compute {
+            request = old
+        } else {
+            request = VNDetectHumanHandPoseRequest()
+            request.maximumHandCount = 2
             compute = state.compute
-            if let stages = try? request.supportedComputeStageDevices {
+            if compute != .auto, let stages = try? request.supportedComputeStageDevices {
                 for (stage, devices) in stages {
                     request.setComputeDevice(devices.first { compute.matches($0, main: stage == .main) }, for: stage)
                 }
             }
+            self.request = request
         }
-        if state.slow != slow {
-            slow = state.slow
-            let allowed = device.activeFormat.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 15 && $0.maxFrameRate >= 15 }
-            guard allowed, (try? device.lockForConfiguration()) != nil else { return }
-            device.activeVideoMinFrameDuration = slow ? CMTime(value: 1, timescale: 15) : fullPace
-            device.unlockForConfiguration()
+        return request
+    }
+
+    /// Ajusta o ritmo da câmera ao nível de uso.
+    private func settle(_ next: PowerPlan.Tier) {
+        guard next != tier else { return }
+        tier = next
+        gate = MotionGate()
+        var pace = fullPace
+        if next != .full {
+            let wanted = next == .resting ? 5.0 : 15.0
+            // Nem toda câmera aceita ritmos baixos: usa o menor que ela permite.
+            let ranges = device.activeFormat.videoSupportedFrameRateRanges
+            guard let range = ranges.min(by: { $0.minFrameRate < $1.minFrameRate }) else { return }
+            let rate = max(wanted, range.minFrameRate.rounded(.up))
+            guard rate <= range.maxFrameRate else { return }
+            pace = CMTime(value: 1, timescale: CMTimeScale(rate))
         }
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        device.activeVideoMinFrameDuration = pace
+        device.unlockForConfiguration()
+        if next == .resting {
+            context = nil
+            malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    /// Média de claridade em 24 por 14 blocos, lendo 16 pontos de cada um.
+    private func thumbnail(_ buffer: CVPixelBuffer) -> [UInt8] {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return [] }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let w = CVPixelBufferGetWidthOfPlane(buffer, 0) / MotionGate.columns
+        let h = CVPixelBufferGetHeightOfPlane(buffer, 0) / MotionGate.rows
+        guard w >= 4, h >= 4 else { return [] }
+        var out = [UInt8](repeating: 0, count: MotionGate.columns * MotionGate.rows)
+        for r in 0..<MotionGate.rows {
+            for c in 0..<MotionGate.columns {
+                var sum = 0
+                for y in 0..<4 {
+                    for x in 0..<4 { sum += Int(base[(r * h + y * h / 4) * stride + c * w + x * w / 4]) }
+                }
+                out[r * MotionGate.columns + c] = UInt8(sum / 16)
+            }
+        }
+        return out
     }
 
     func start() { queue.async { self.open() } }
@@ -193,8 +240,19 @@ final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         guard !state.cancelled, time - lastRun >= state.interval,
               let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               deliverySlot.wait(timeout: .now()) == .success else { return }
+        settle(state.tier)
+        if state.tier == .resting, !gate.open(thumbnail(buffer), at: time) {
+            // Nada se mexe: nem procura mãos. Depois de 20 s assim, libera o modelo da memória.
+            if self.request != nil, time - lastVision > 20 {
+                self.request = nil
+                malloc_zone_pressure_relief(nil, 0)
+            }
+            deliverySlot.signal()
+            return
+        }
         lastRun = time
-        apply(state)
+        lastVision = time
+        let request = ready(state)
         let captured = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         let delay = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - captured
         var hands: [Hand] = []

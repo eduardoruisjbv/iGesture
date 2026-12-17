@@ -121,6 +121,8 @@ struct HandPose {
     var isPalm: Bool {
         index == .out && middle == .out && ring == .out && little == .out && (thumbIndex ?? 0) > 0.6
     }
+    /// Começo de uma palma, para acordar cedo.
+    var looksOpen: Bool { index == .out && middle == .out && ring == .out }
     /// Dois dedos para fora, juntos ou em V, em qualquer direção, com o polegar como for.
     var isPointing: Bool { index == .out && middle == .out && ring != .out && little != .out }
     /// Só polegar e mínimo para fora, o sinal de telefone.
