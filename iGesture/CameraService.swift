@@ -11,105 +11,246 @@ enum CameraState: Equatable {
 
 struct PreviewFrame {
     let time: TimeInterval
+    /// Segundos entre a captura e a chegada do quadro, quando o relógio da câmera permite calcular.
+    let captureDelay: Double?
     let image: CGImage
     let landmarks: [HandLandmark]
+    var aspect: Double { Double(image.width) / Double(image.height) }
+}
+
+/// O que muda a cada quadro. Fica separado para a barra de menus não redesenhar 30 vezes por segundo.
+@MainActor
+final class LiveFeed: ObservableObject {
+    struct Snapshot {
+        var frame: PreviewFrame?
+        var mode = GestureEngine.Mode.none
+        var palmProgress = 0.0
+        var pinchDistance: Double?
+        var cursor = CGPoint(x: 200, y: 200)
+        var pressed = false
+        var fps = 0.0
+        var latency: Double?
+    }
+    @Published var now = Snapshot()
 }
 
 @MainActor
 final class CameraService: ObservableObject {
     @Published private(set) var state: CameraState = .idle
-    @Published private(set) var frame: PreviewFrame?
-    private let queue = DispatchQueue(label: "iGesture.capture", qos: .userInitiated)
+    @Published private(set) var global = false
+    @Published private(set) var engaged = false
+    @Published private(set) var paused = false
+    @Published private(set) var recording = false
+    @Published private(set) var notice: String?
+    @Published private(set) var lastAction = ""
+    @Published private(set) var test: TargetTest?
+    @Published var settings: GestureSettings {
+        didSet {
+            engine.settings = settings
+            UserDefaults.standard.set(settings.sensitivity, forKey: "sensitivity")
+            UserDefaults.standard.set(settings.pinchEnter, forKey: "pinchEnter")
+        }
+    }
+    let live = LiveFeed()
+    var area = CGSize(width: 600, height: 400)
+
+    private let queue = DispatchQueue(label: "iGesture.capture", qos: .userInteractive)
     private var worker: CaptureWorker?
     private var generation = UUID()
-    @Published private(set) var point: CGPoint?
-    @Published private(set) var action = Gesture.move
-    @Published private(set) var global = false
-    @Published private(set) var paused = false
-    @Published private(set) var notice: String?
     private var engine = GestureEngine()
     private let pointer = PointerOutput()
+    private var recorder: SessionRecorder?
     private var escapeMonitor: Any?
     private var deadline: Timer?
+    private var activity: NSObjectProtocol?
+    private var lastFrame: TimeInterval?
     private let timeout: TimeInterval = 0.35
+
+    init() {
+        var saved = GestureSettings()
+        let defaults = UserDefaults.standard
+        if let value = defaults.object(forKey: "sensitivity") as? Double { saved.sensitivity = value }
+        if let value = defaults.object(forKey: "pinchEnter") as? Double { saved.pinchEnter = value }
+        settings = saved
+        engine.settings = saved
+    }
+
+    // MARK: Controle
 
     func pause() {
         disableGlobal()
         paused = true
     }
 
-    func resume() {
-        paused = false
-    }
+    func resume() { paused = false }
 
+    /// Desliga o controle do Mac e solta qualquer botão pressionado.
     func disableGlobal() {
         pointer.stop()
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
-        deadline?.invalidate()
-        deadline = nil
         global = false
-        engine = GestureEngine()
-        point = nil
-        action = .move
-        notice = nil
+        resetEngine()
     }
 
     func enableGlobal() {
-        guard state == .running, !paused, !global, point != nil else { return }
+        guard state == .running, !paused, !global else { return }
         guard pointer.trusted else {
-            notice = "Autorize o iGesture em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade e tente novamente."
+            pointer.askForTrust()
+            notice = "Autorize o iGesture em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade e clique de novo."
             return
         }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { self?.pause() }
         }
         guard escapeMonitor != nil else {
-            notice = "Esc indisponível. Controle global desativado."
+            notice = "Esc indisponível. O controle do Mac continua desligado."
             return
         }
-        engine = GestureEngine()
-        action = .move
+        resetEngine()
+        test = nil
         notice = nil
         global = true
     }
 
-    private func lostHand() {
-        guard point != nil || global else { return }
-        let wasGlobal = global
-        let message = notice
-        disableGlobal()
-        notice = wasGlobal ? "Rastreamento perdido. Controle global desativado." : message
+    private func resetEngine() {
+        _ = engine.reset()
+        engaged = false
+        live.now.pressed = false
+        live.now.mode = .none
+        live.now.palmProgress = 0
+        lastAction = ""
     }
 
+    // MARK: Teste de alvos e gravação
+
+    func startTest() { test = TargetTest(at: ProcessInfo.processInfo.systemUptime) }
+
+    func skipTarget() {
+        test?.skip(at: ProcessInfo.processInfo.systemUptime)
+        saveTestIfDone()
+    }
+
+    func closeTest() { test = nil }
+
+    private func saveTestIfDone() {
+        guard let test, test.current == nil else { return }
+        do {
+            let handle = try SessionRecorder.create(prefix: "alvos", ext: "json")
+            try handle.write(contentsOf: JSONEncoder().encode(test.steps))
+            try handle.close()
+        } catch { notice = "Não consegui salvar o resultado: \(error.localizedDescription)" }
+    }
+
+    func toggleRecording() {
+        if recording { return stopRecording() }
+        do {
+            recorder = try SessionRecorder()
+            recording = true
+        } catch { notice = "Não consegui gravar: \(error.localizedDescription)" }
+    }
+
+    private func stopRecording() {
+        recorder?.close()
+        recorder = nil
+        recording = false
+    }
+
+    func showFiles() {
+        try? FileManager.default.createDirectory(at: SessionRecorder.folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(SessionRecorder.folder)
+    }
+
+    // MARK: Quadros
+
     private func track(_ frame: PreviewFrame) {
-        guard !paused, state == .running else { return }
-        let age = ProcessInfo.processInfo.systemUptime - frame.time
-        guard age < timeout,
-              let sample = engine.update(frame.landmarks, at: frame.time) else {
-            lostHand()
-            return
+        guard state == .running else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        var snapshot = live.now
+        snapshot.frame = frame
+        if let lastFrame, frame.time > lastFrame {
+            snapshot.fps += 0.1 * (1 / (frame.time - lastFrame) - snapshot.fps)
         }
-        // A stalled capture queue may never deliver an empty frame.
+        lastFrame = frame.time
+        live.now = snapshot
+        guard !paused else { return }
+        guard now - frame.time < timeout else { return stalled() }
+        armDeadline()
+
+        let events = engine.update(frame.landmarks, aspect: frame.aspect, at: frame.time)
+        dispatch(events, at: frame.time)
+        let latency = frame.captureDelay.map { ($0 + ProcessInfo.processInfo.systemUptime - frame.time) * 1000 }
+        live.now.mode = engine.mode
+        live.now.palmProgress = engine.palmProgress
+        live.now.pinchDistance = engine.pinchDistance
+        live.now.latency = latency
+        record(frame, events, latency)
+    }
+
+    private func record(_ frame: PreviewFrame, _ events: [GestureEvent], _ latency: Double?) {
+        guard let recorder else { return }
+        var joints: [String: [Double]] = [:]
+        for l in frame.landmarks {
+            joints[l.joint.rawValue] = [Double(l.position.x), Double(l.position.y), Double(l.confidence)]
+        }
+        do {
+            try recorder.write(RecordedFrame(t: frame.time, aspect: frame.aspect, joints: joints,
+                                             events: events.map { String(describing: $0) },
+                                             engaged: engine.engaged, latencyMs: latency))
+        } catch {
+            stopRecording()
+            notice = "A gravação parou: \(error.localizedDescription)"
+        }
+    }
+
+    private func dispatch(_ events: [GestureEvent], at time: TimeInterval) {
+        for event in events {
+            switch event {
+            case .engaged: engaged = true; lastAction = "Controle ligado"
+            case .disengaged: engaged = false; lastAction = "Controle desligado"
+            case .down(let count): live.now.pressed = true; lastAction = count == 2 ? "Clique duplo" : "Clique"
+            case .up: live.now.pressed = false
+            case .rightClick: lastAction = "Clique direito"
+            case .move, .scroll: break
+            }
+            if global {
+                guard pointer.send(event) else {
+                    disableGlobal()
+                    notice = "Controle do Mac interrompido. Confira a permissão de Acessibilidade."
+                    return
+                }
+                continue
+            }
+            if case .move(let dx, let dy) = event {
+                live.now.cursor = CGPoint(x: min(max(live.now.cursor.x + dx, 0), area.width),
+                                          y: min(max(live.now.cursor.y + dy, 0), area.height))
+            } else if test?.current != nil {
+                test?.handle(event, cursor: live.now.cursor, area: area, at: time)
+                saveTestIfDone()
+            }
+        }
+    }
+
+    /// Se a câmera travar, nenhum quadro vazio chega. O temporizador solta o botão.
+    private func armDeadline() {
         if deadline == nil {
             let timer = Timer(timeInterval: timeout, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.lostHand() }
+                MainActor.assumeIsolated { self?.stalled() }
             }
             deadline = timer
             RunLoop.main.add(timer, forMode: .common)
         }
-        deadline?.fireDate = Date(timeIntervalSinceNow: timeout - age)
-        point = sample.point
-        if global && !pointer.send(sample.gesture, at: sample.point) {
-            disableGlobal()
-            notice = "Controle global interrompido. Confira a permissão de Acessibilidade."
-            return
-        }
-        switch (action, sample.gesture) {
-        case (.click, .move), (.release, .move), (.rightClick, .pinch): break
-        default: action = sample.gesture
-        }
+        deadline?.fireDate = Date(timeIntervalSinceNow: timeout)
     }
+
+    private func stalled() {
+        deadline?.invalidate()
+        deadline = nil
+        dispatch(engine.reset(), at: ProcessInfo.processInfo.systemUptime)
+        live.now.mode = .none
+    }
+
+    // MARK: Câmera
 
     func start() {
         switch state {
@@ -118,6 +259,7 @@ final class CameraService: ObservableObject {
         }
         let token = UUID()
         generation = token
+        notice = nil
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: begin(token)
         case .notDetermined:
@@ -135,29 +277,34 @@ final class CameraService: ObservableObject {
 
     private func begin(_ token: UUID) {
         state = .starting
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Rastreamento da mão")
         let worker = CaptureWorker(queue: queue, update: { [weak self] status in
             guard let self, self.generation == token else { return }
             if case .failed = status { self.finish(with: status) }
             else { self.state = status }
         }, deliver: { [weak self] frame in
             guard let self, self.generation == token else { return }
-            self.frame = frame
             self.track(frame)
         })
         self.worker = worker
         queue.async { worker.start() }
     }
 
-    func stop() {
-        finish(with: .idle)
-    }
+    func stop() { finish(with: .idle) }
 
     private func finish(with finalState: CameraState) {
         disableGlobal()
+        stopRecording()
+        deadline?.invalidate()
+        deadline = nil
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
         paused = false
         guard state != .stopping else { return }
         generation = UUID()
-        frame = nil
+        live.now = LiveFeed.Snapshot()
+        lastFrame = nil
         guard let worker else {
             state = finalState
             return
@@ -175,6 +322,15 @@ final class CameraService: ObservableObject {
 // Session and Vision state are confined to the serial capture queue.
 // Only the locked cancellation flag and delivery semaphore cross queues.
 private final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private static let names: [VNHumanHandPoseObservation.JointName: Joint] = [
+        .wrist: .wrist,
+        .thumbCMC: .thumbCMC, .thumbMP: .thumbMP, .thumbIP: .thumbIP, .thumbTip: .thumbTip,
+        .indexMCP: .indexMCP, .indexPIP: .indexPIP, .indexDIP: .indexDIP, .indexTip: .indexTip,
+        .middleMCP: .middleMCP, .middlePIP: .middlePIP, .middleDIP: .middleDIP, .middleTip: .middleTip,
+        .ringMCP: .ringMCP, .ringPIP: .ringPIP, .ringDIP: .ringDIP, .ringTip: .ringTip,
+        .littleMCP: .littleMCP, .littlePIP: .littlePIP, .littleDIP: .littleDIP, .littleTip: .littleTip
+    ]
+
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     func cancel() {
@@ -252,17 +408,14 @@ private final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBuffe
               let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               deliverySlot.wait(timeout: .now()) == .success else { return }
         let time = ProcessInfo.processInfo.systemUptime
-        let input = CIImage(cvPixelBuffer: buffer)
-        guard let image = context.createCGImage(input, from: input.extent) else {
-            deliverySlot.signal()
-            return
-        }
+        let captured = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let delay = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())) - CMTimeGetSeconds(captured)
         var landmarks: [HandLandmark] = []
         do {
             try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
             if let hand = request.results?.first {
-                landmarks = try hand.recognizedPoints(.all).compactMap { joint, point in
-                    guard point.confidence > 0 else { return nil }
+                landmarks = try hand.recognizedPoints(.all).compactMap { name, point in
+                    guard point.confidence > 0, let joint = Self.names[name] else { return nil }
                     return HandLandmark(joint: joint, position: CGPoint(x: point.x, y: 1 - point.y),
                                         confidence: point.confidence)
                 }
@@ -272,7 +425,13 @@ private final class CaptureWorker: NSObject, AVCaptureVideoDataOutputSampleBuffe
             publish(.failed("Não foi possível analisar a mão neste quadro."))
             return
         }
-        let frame = PreviewFrame(time: time, image: image, landmarks: landmarks)
+        let input = CIImage(cvPixelBuffer: buffer)
+        guard let image = context.createCGImage(input, from: input.extent) else {
+            deliverySlot.signal()
+            return
+        }
+        let frame = PreviewFrame(time: time, captureDelay: (0..<1).contains(delay) ? delay : nil,
+                                 image: image, landmarks: landmarks)
         DispatchQueue.main.async {
             self.deliver(frame)
             self.deliverySlot.signal()

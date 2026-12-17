@@ -1,5 +1,4 @@
 import SwiftUI
-import Vision
 
 struct ContentView: View {
     @ObservedObject var camera: CameraService
@@ -15,121 +14,225 @@ struct ContentView: View {
         switch camera.state {
         case .idle: return "Câmera desligada"
         case .requesting: return "Aguardando permissão para a câmera"
-        case .stopping: return "Desligando câmera…"
         case .starting: return "Iniciando câmera…"
-        case .running:
-            guard camera.frame != nil else { return "Aguardando a primeira imagem…" }
-            if camera.paused { return "Gestos pausados · Câmera ativa" }
-            return camera.point == nil ? "Mostre a mão inteira à câmera" : "Mão detectada"
-        case .denied: return "Acesso à câmera negado. Autorize em Ajustes do Sistema > Privacidade e Segurança > Câmera."
+        case .stopping: return "Desligando câmera…"
+        case .running: return camera.paused ? "Gestos pausados" : "Câmera ligada"
+        case .denied: return "Acesso negado. Autorize em Ajustes do Sistema > Privacidade e Segurança > Câmera."
         case .restricted: return "O acesso à câmera está restrito neste Mac."
         case .failed(let message): return message
         }
     }
 
-    private var feedback: String {
-        switch camera.action {
-        case .move: return "Ponteiro"
-        case .pinch: return "Pinça"
-        case .click: return "Último gesto · Clique esquerdo"
-        case .rightClick: return "Clique direito"
-        case .drag: return "Arrastando"
-        case .release: return "Último gesto · Soltou"
-        case .scroll(let delta): return delta == 0 ? "Rolagem" : (delta > 0 ? "Rolagem ↑" : "Rolagem ↓")
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("iGesture").font(.largeTitle.bold())
-                    Text(camera.global ? "Controle do Mac ativo" : "Prévia local")
-                        .foregroundStyle(camera.global ? Color.orange : Color.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            HStack(alignment: .top, spacing: 16) {
+                Playground(camera: camera, live: camera.live)
+                VStack(alignment: .leading, spacing: 14) {
+                    CameraPanel(camera: camera, live: camera.live)
+                    adjustments
+                    Spacer(minLength: 0)
+                    recording
                 }
-                Spacer()
-                if camera.state == .running {
-                    if camera.paused {
-                        Button("Retomar prévia") { camera.resume() }
-                    } else {
-                        Button("Pausar (Esc)") { camera.pause() }
-                    }
-                }
-                Button(active ? "Parar câmera" : "Iniciar câmera") {
-                    if active { camera.stop() } else { camera.start() }
-                }
-                .disabled(camera.state == .stopping)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-            }
-            GeometryReader { geometry in
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.9))
-                    if let frame = camera.frame, camera.state == .running {
-                        let imageSize = CGSize(width: frame.image.width, height: frame.image.height)
-                        let scale = min(geometry.size.width / imageSize.width, geometry.size.height / imageSize.height)
-                        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-                        ZStack {
-                            Image(decorative: frame.image, scale: 1).resizable().frame(width: size.width, height: size.height)
-                            HandOverlay(landmarks: frame.landmarks).frame(width: size.width, height: size.height)
-                        }
-                        .scaleEffect(x: -1, y: 1)
-                        .overlay {
-                            if let point = camera.point, !camera.paused {
-                                Circle().fill(camera.global ? Color.orange : Color.yellow)
-                                    .overlay(Circle().stroke(.black, lineWidth: 2))
-                                    .frame(width: 18, height: 18)
-                                    .position(x: point.x * size.width, y: point.y * size.height)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "hand.raised").font(.system(size: 38))
-                            Text(active || camera.state == .stopping ? "Aguarde…" : "Prévia desativada")
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal)
-                        }.foregroundStyle(.white.opacity(0.7))
-                    }
-                }.clipShape(RoundedRectangle(cornerRadius: 16))
-            }
-            .frame(minHeight: 280)
-            HStack(alignment: .top, spacing: 8) {
-                Circle().fill(camera.state == .running ? Color.green : Color.secondary).frame(width: 8, height: 8).padding(.top, 5)
-                Text(status).font(.callout)
-                Spacer()
-                if camera.point != nil && !camera.paused {
-                    Text(feedback).font(.callout.bold())
-                }
+                .frame(width: 270)
             }
             if let notice = camera.notice {
                 Text(notice).font(.callout).foregroundStyle(.orange)
             }
-            HStack {
-                Text("Processamento local · Sem gravação")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if camera.global {
-                    Button("Voltar à prévia local") { camera.disableGlobal() }
+            footer
+        }
+        .padding(20)
+        .frame(minWidth: 860, minHeight: 600)
+        .onExitCommand {
+            if camera.state == .running { camera.pause() } else if active { camera.stop() }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("iGesture").font(.title.bold())
+                Text(status).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if camera.state == .running {
+                if camera.paused {
+                    Button("Retomar") { camera.resume() }
                 } else {
-                    Button("Testei a prévia · Ativar controle do Mac") { camera.enableGlobal() }
-                        .disabled(camera.state != .running || camera.paused || camera.point == nil)
+                    Button("Pausar (Esc)") { camera.pause() }
                 }
             }
+            Button(active ? "Parar câmera" : "Iniciar câmera") {
+                if active { camera.stop() } else { camera.start() }
+            }
+            .disabled(camera.state == .stopping)
+            .buttonStyle(.borderedProminent)
         }
-        .padding(24)
-        .frame(minWidth: 580, minHeight: 480)
-        .onExitCommand {
-            if camera.state == .running { camera.pause() }
-            else if active { camera.stop() }
+        .controlSize(.large)
+    }
+
+    private var adjustments: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Velocidade do ponteiro").font(.caption)
+            Slider(value: $camera.settings.sensitivity, in: 0.4...2.5)
+            Text("Facilidade da pinça").font(.caption)
+            Slider(value: $camera.settings.pinchEnter, in: 0.15...0.6)
         }
+    }
+
+    private var recording: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(camera.recording ? "Parar gravação" : "Gravar pontos da mão") { camera.toggleRecording() }
+                .disabled(camera.state != .running && !camera.recording)
+            Button("Mostrar arquivos") { camera.showFiles() }
+            Text("Grava só coordenadas, nunca imagem. Os arquivos ficam neste Mac.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if camera.test == nil {
+                Button("Começar teste de alvos") { camera.startTest() }
+                    .disabled(camera.state != .running || camera.global)
+            } else {
+                Button("Pular alvo") { camera.skipTarget() }.disabled(camera.test?.current == nil)
+                Button("Fechar teste") { camera.closeTest() }
+            }
+            Spacer()
+            if camera.global {
+                Button("Desligar controle do Mac") { camera.disableGlobal() }.tint(.orange)
+            } else {
+                Button("Ligar controle do Mac") { camera.enableGlobal() }
+                    .disabled(camera.state != .running || camera.paused)
+            }
+        }
+        .controlSize(.large)
+    }
+}
+
+/// Área com ponteiro virtual. Nada daqui chega ao macOS.
+private struct Playground: View {
+    @ObservedObject var camera: CameraService
+    @ObservedObject var live: LiveFeed
+
+    private var hint: String {
+        if camera.state != .running { return "Inicie a câmera para começar" }
+        if camera.paused { return "Pausado" }
+        if !camera.engaged { return "Mostre a palma aberta e parada por meio segundo" }
+        if camera.global { return "Controlando o Mac. Esc pausa." }
+        guard let test = camera.test else { return "Aponte para mover, pince para clicar" }
+        guard let target = test.current else {
+            return String(format: "Teste concluído: %d erros, média de %.1f s por alvo", test.totalMisses, test.averageSeconds)
+        }
+        switch target.kind {
+        case .click: return "Clique no alvo: pince e solte"
+        case .double: return "Clique duplo: duas pinças rápidas"
+        case .right: return "Clique direito: polegar com o dedo médio"
+        case .drag: return "Pince o alvo, leve até o círculo tracejado e solte"
+        case .scroll: return "Role: indicador e médio juntos, para cima ou para baixo"
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            ZStack {
+                RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.88))
+                if let test = camera.test, let target = test.current {
+                    targetView(target, test: test, size: size)
+                }
+                if camera.state == .running && !camera.global {
+                    Circle()
+                        .fill(camera.engaged ? (live.now.pressed ? Color.green : Color.yellow) : Color.gray)
+                        .frame(width: live.now.pressed ? 12 : 18, height: live.now.pressed ? 12 : 18)
+                        .position(live.now.cursor)
+                }
+                VStack {
+                    Text(hint).font(.headline).foregroundStyle(.white)
+                    if let test = camera.test {
+                        Text("\(test.steps.count) de \(TargetTest.targets.count) · \(test.totalMisses) erros")
+                            .font(.callout).foregroundStyle(.white.opacity(0.7))
+                    }
+                    Spacer()
+                    Text(camera.lastAction).font(.callout).foregroundStyle(.white.opacity(0.7))
+                }
+                .padding(14)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .onChange(of: size, initial: true) { _, new in camera.area = new }
+        }
+    }
+
+    @ViewBuilder
+    private func targetView(_ target: TargetTest.Target, test: TargetTest, size: CGSize) -> some View {
+        let center = CGPoint(x: target.center.x * size.width, y: target.center.y * size.height)
+        if let destination = target.destination {
+            Circle()
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                .frame(width: target.size, height: target.size)
+                .position(x: destination.x * size.width, y: destination.y * size.height)
+        }
+        Circle()
+            .fill(Color.cyan)
+            .frame(width: target.size, height: target.size)
+            .position(test.grabbed ? live.now.cursor : center)
+    }
+}
+
+private struct CameraPanel: View {
+    @ObservedObject var camera: CameraService
+    @ObservedObject var live: LiveFeed
+
+    private var mode: String {
+        switch live.now.mode {
+        case .none: return "Sem mão"
+        case .hold: return "Parado"
+        case .point: return "Movendo"
+        case .pinch: return "Pinça"
+        case .rightPinch: return "Pinça com o médio"
+        case .scroll: return "Rolando"
+        case .palm: return "Palma"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88))
+                if let frame = live.now.frame {
+                    ZStack {
+                        Image(decorative: frame.image, scale: 1).resizable()
+                        HandOverlay(landmarks: frame.landmarks)
+                    }
+                    .aspectRatio(frame.aspect, contentMode: .fit)
+                    .scaleEffect(x: -1, y: 1)
+                }
+            }
+            .frame(width: 270, height: 202)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            ProgressView(value: live.now.palmProgress)
+            HStack {
+                Circle().fill(camera.engaged ? Color.green : Color.gray).frame(width: 8, height: 8)
+                Text(camera.engaged ? "Ligado" : "Desligado").bold()
+                Text(mode).foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            Text(numbers).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
+    private var numbers: String {
+        let pinch = live.now.pinchDistance.map { String(format: "%.2f", $0) } ?? "sem leitura"
+        let latency = live.now.latency.map { String(format: "%.0f ms", $0) } ?? "sem leitura"
+        return String(format: "%.0f quadros/s", live.now.fps) + " · atraso \(latency) · pinça \(pinch)"
     }
 }
 
 private struct HandOverlay: View {
-    static let minimumConfidence: Float = 0.3
     let landmarks: [HandLandmark]
-    private let fingers: [[VNHumanHandPoseObservation.JointName]] = [
+    private static let fingers: [[Joint]] = [
         [.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip],
         [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip],
         [.wrist, .middleMCP, .middlePIP, .middleDIP, .middleTip],
@@ -139,24 +242,23 @@ private struct HandOverlay: View {
 
     var body: some View {
         Canvas { context, size in
-            let points = landmarks.filter { $0.confidence >= Self.minimumConfidence }
-            func point(_ landmark: HandLandmark) -> CGPoint {
-                CGPoint(x: landmark.position.x * size.width, y: landmark.position.y * size.height)
+            var points: [Joint: CGPoint] = [:]
+            for l in landmarks where l.confidence >= 0.3 {
+                points[l.joint] = CGPoint(x: l.position.x * size.width, y: l.position.y * size.height)
             }
-            for finger in fingers {
+            for finger in Self.fingers {
                 for (a, b) in zip(finger, finger.dropFirst()) {
-                    if let start = points.first(where: { $0.joint == a }), let end = points.first(where: { $0.joint == b }) {
-                        var path = Path()
-                        path.move(to: point(start))
-                        path.addLine(to: point(end))
-                        context.stroke(path, with: .color(.cyan), lineWidth: 2)
-                    }
+                    guard let start = points[a], let end = points[b] else { continue }
+                    var path = Path()
+                    path.move(to: start)
+                    path.addLine(to: end)
+                    context.stroke(path, with: .color(.cyan), lineWidth: 2)
                 }
             }
-            for landmark in points {
-                let p = point(landmark)
-                context.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(.white))
+            for p in points.values {
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4)), with: .color(.white))
             }
-        }.allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
     }
 }

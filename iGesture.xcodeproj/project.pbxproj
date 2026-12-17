@@ -41,6 +41,8 @@
 				A00000000000000000000018,
 				A00000000000000000000017,
 				A00000000000000000000016,
+				A00000000000000000000023,
+				A00000000000000000000022,
 				A00000000000000000000009,
 				A0000000000000000000000A,
 			);
@@ -59,6 +61,8 @@
 		A00000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerOutput.swift; sourceTree = "<group>"; };
 		A00000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureEngine.swift; sourceTree = "<group>"; };
 		A00000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandLandmark.swift; sourceTree = "<group>"; };
+		A00000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetTest.swift; sourceTree = "<group>"; };
+		A00000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRecorder.swift; sourceTree = "<group>"; };
 		A00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iGesture.entitlements; sourceTree = "<group>"; };
 		A0000000000000000000000B = {isa = PBXFileReference; explicitFileType = wrapper.application; path = iGesture.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -68,6 +72,8 @@
 		A00000000000000000000021 = {isa = PBXBuildFile; fileRef = A00000000000000000000018; };
 		A00000000000000000000020 = {isa = PBXBuildFile; fileRef = A00000000000000000000017; };
 		A00000000000000000000019 = {isa = PBXBuildFile; fileRef = A00000000000000000000016; };
+		A00000000000000000000024 = {isa = PBXBuildFile; fileRef = A00000000000000000000022; };
+		A00000000000000000000025 = {isa = PBXBuildFile; fileRef = A00000000000000000000023; };
 		A0000000000000000000000F = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -78,6 +84,8 @@
 				A00000000000000000000021,
 				A00000000000000000000020,
 				A00000000000000000000019,
+				A00000000000000000000025,
+				A00000000000000000000024,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

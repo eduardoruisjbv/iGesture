@@ -104,7 +104,7 @@ As metas numéricas só devem ser fixadas depois de uma medição de referência
 
 ## Estado atual
 
-- Workspace Git: pasta `iGesture`.
-- Primeiro incremento SwiftUI + AVFoundation + Vision implementado: prévia local e overlay dos landmarks, sem controle global.
-- Build macOS arm64 passou no Xcode 27.3; testes automatizados não foram adicionados nem executados.
-- O app não foi aberto e a permissão da câmera não foi solicitada. Validação física permanece pendente.
+- Branch `controle-v2`: motor de gestos refeito, ponteiro relativo em todos os monitores, teste de alvos e gravação de pontos.
+- Lógica verificada com mão sintética em `Checks/main.swift`.
+- Falta validação física: enquadramento, limiares, conforto e atraso.
+- Próximo gate: repassar gravações reais e ajustar os limiares antes de criar novos gestos.

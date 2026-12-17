@@ -15,7 +15,7 @@ O vídeo inspirador não comprova controle funcional. Não construir hologramas 
 - Swift + SwiftUI para a interface; AppKit para integração que não esteja disponível no SwiftUI.
 - AVFoundation para captura de câmera.
 - Apple Vision como primeira implementação de pontos da mão; comparar MediaPipe Tasks Vision se houver motivo medido.
-- Todo frame e landmark permanecem no aparelho; não salvar vídeo ou imagem por padrão.
+- Todo frame e landmark permanecem no aparelho; nunca salvar vídeo ou imagem. Coordenadas dos pontos só são gravadas quando o usuário clica em gravar.
 - Começar em playground: desenhar landmarks e cursor virtual dentro da janela.
 - Não emitir CGEvents globais enquanto o modo de prévia estiver ativo.
 - Controle global requer permissão explícita de Acessibilidade; acesso à câmera e microfone só quando cada função é ativada.
@@ -23,12 +23,12 @@ O vídeo inspirador não comprova controle funcional. Não construir hologramas 
 ## Vocabulário inicial de interação
 
 - Palma aberta sustentada: ativar/suspender o ponteiro no ar.
-- Indicador: mover cursor.
-- Pinça rápida polegar + indicador: clique esquerdo.
+- Indicador esticado: mover cursor de forma relativa, como num trackpad. Indicador dobrado: parar para reposicionar.
+- Pinça polegar + indicador: pressiona ao fechar e solta ao abrir.
 - Pinça mantida enquanto move: arrastar; soltar para concluir.
 - Pinça polegar + médio: clique secundário.
 - Indicador + médio juntos, movimento vertical: rolar.
-- Perda da mão no quadro: suspender entrada e soltar qualquer botão preso.
+- Perda da mão no quadro: soltar o botão em 0,2 s e desligar os gestos em 1,5 s. Falhas menores são toleradas.
 
 São hipóteses para calibrar no hardware real. Priorize gestos pequenos, feedback de modo e pausa imediata. Não usar cabeça ou olhos como scroll/clique por permanência; voz/AirPods podem ser controles auxiliares de mídia.
 

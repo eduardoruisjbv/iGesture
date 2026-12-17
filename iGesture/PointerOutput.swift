@@ -1,73 +1,90 @@
+import AppKit
 import ApplicationServices
-import Dispatch
 
+/// Envia eventos ao macOS. O movimento é relativo e atravessa todos os monitores.
 @MainActor
 final class PointerOutput {
     var trusted: Bool { AXIsProcessTrusted() }
-    private var anchor: CGPoint?
-    private var pendingUp: CGEvent?
+    private var cursor: CGPoint?
+    private var pressed: Int?
+    private var scrollRest = 0.0
+    private let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
 
-    func stop() {
-        anchor = nil
-        pendingUp?.timestamp = DispatchTime.now().uptimeNanoseconds
-        pendingUp?.post(tap: .cghidEventTap)
-        pendingUp = nil
+    func askForTrust() {
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
-    func send(_ gesture: Gesture, at point: CGPoint) -> Bool {
-        guard trusted, point.x.isFinite, point.y.isFinite else {
+    func stop() {
+        if let count = pressed {
+            pressed = nil
+            post(.leftMouseUp, at: position(), count: count)
+        }
+        cursor = nil
+        scrollRest = 0
+    }
+
+    func send(_ event: GestureEvent) -> Bool {
+        guard trusted else {
             stop()
             return false
         }
-        let bounds = CGDisplayBounds(CGMainDisplayID())
-        let position = CGPoint(
-            x: min(max(point.x * bounds.width, 0), bounds.width - 1),
-            y: min(max(point.y * bounds.height, 0), bounds.height - 1)
-        )
-        func mouse(_ type: CGEventType, _ location: CGPoint, _ button: CGMouseButton = .left) -> CGEvent? {
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: button)
-        }
-
-        if gesture != .drag && pendingUp != nil { stop() }
-        switch gesture {
-        case .pinch:
-            if anchor == nil { anchor = position }
+        switch event {
+        case .engaged, .disengaged:
             return true
-        case .drag:
-            guard let drag = mouse(.leftMouseDragged, position) else {
-                stop()
-                return false
-            }
-            if pendingUp == nil {
-                // Reserve the release before pressing, even if a later allocation fails.
-                guard let down = mouse(.leftMouseDown, anchor ?? position),
-                      let up = mouse(.leftMouseUp, position) else { return false }
-                pendingUp = up
-                down.post(tap: .cghidEventTap)
-            }
-            pendingUp?.location = position
-            drag.post(tap: .cghidEventTap)
-        case .release:
-            break
-        case .move:
-            guard let move = mouse(.mouseMoved, position) else { return false }
-            move.post(tap: .cghidEventTap)
-        case .click, .rightClick:
-            let right = gesture == .rightClick
-            let button: CGMouseButton = right ? .right : .left
-            guard let down = mouse(right ? .rightMouseDown : .leftMouseDown, position, button),
-                  let up = mouse(right ? .rightMouseUp : .leftMouseUp, position, button) else { return false }
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
-        case .scroll(let pixels):
-            if pixels != 0 {
-                guard let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                           wheel1: pixels, wheel2: 0, wheel3: 0) else { return false }
-                scroll.location = position
-                scroll.post(tap: .cghidEventTap)
-            }
+        case .move(let dx, let dy):
+            guard dx.isFinite, dy.isFinite else { return true }
+            let from = position()
+            let next = clamp(CGPoint(x: from.x + dx, y: from.y + dy), from: from)
+            cursor = next
+            return post(pressed == nil ? .mouseMoved : .leftMouseDragged, at: next, count: pressed ?? 0)
+        case .down(let count):
+            guard post(.leftMouseDown, at: position(), count: count) else { return false }
+            pressed = count
+            return true
+        case .up:
+            let count = pressed ?? 1
+            pressed = nil
+            return post(.leftMouseUp, at: position(), count: count)
+        case .rightClick:
+            let at = position()
+            return post(.rightMouseDown, at: at, count: 1, button: .right)
+                && post(.rightMouseUp, at: at, count: 1, button: .right)
+        case .scroll(let handUp):
+            scrollRest += natural ? -handUp : handUp
+            let pixels = Int32(max(min(scrollRest, 2000), -2000))
+            guard pixels != 0 else { return true }
+            scrollRest -= Double(pixels)
+            guard let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                       wheel1: pixels, wheel2: 0, wheel3: 0) else { return false }
+            scroll.post(tap: .cghidEventTap)
+            return true
         }
-        anchor = nil
+    }
+
+    /// Mantém a fração de ponto entre quadros, mas respeita o mouse físico se ele mexer.
+    private func position() -> CGPoint {
+        guard let real = CGEvent(source: nil)?.location else { return cursor ?? .zero }
+        if let cursor, hypot(cursor.x - real.x, cursor.y - real.y) < 3 { return cursor }
+        return real
+    }
+
+    private func clamp(_ point: CGPoint, from: CGPoint) -> CGPoint {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return from }
+        let screens = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+        if screens.contains(where: { $0.contains(point) }) { return point }
+        guard let screen = screens.first(where: { $0.contains(from) }) ?? screens.first else { return from }
+        return CGPoint(x: min(max(point.x, screen.minX), screen.maxX - 1),
+                       y: min(max(point.y, screen.minY), screen.maxY - 1))
+    }
+
+    @discardableResult
+    private func post(_ type: CGEventType, at point: CGPoint, count: Int, button: CGMouseButton = .left) -> Bool {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
+                                  mouseButton: button) else { return false }
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+        event.post(tap: .cghidEventTap)
         return true
     }
 }
