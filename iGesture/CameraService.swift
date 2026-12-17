@@ -72,6 +72,7 @@ final class CameraService: ObservableObject {
     private var handSeen: TimeInterval = 0
     private var lastShown: TimeInterval = 0
     private var wantsGlobal = false
+    private var trustTimer: Timer?
     private var usageTime: TimeInterval = 0
     private var usageCPU = 0.0
     private let timeout: TimeInterval = 0.5
@@ -195,7 +196,9 @@ final class CameraService: ObservableObject {
                 }
             }
         case .restricted: state = .restricted
-        default: state = .denied
+        default:
+            state = .denied
+            SystemSettings.open("Privacy_Camera")
         }
     }
 
@@ -260,6 +263,8 @@ final class CameraService: ObservableObject {
 
     /// Desliga o controle do Mac, solta o botão e devolve o mouse.
     func disableGlobal() {
+        trustTimer?.invalidate()
+        trustTimer = nil
         pointer.stop()
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
         escapeMonitor = nil
@@ -271,7 +276,8 @@ final class CameraService: ObservableObject {
         guard state == .running, !paused, !global else { return }
         guard pointer.trusted else {
             pointer.askForTrust()
-            notice = "Autorize o iGesture em Ajustes do Sistema → Privacidade e Segurança → Acessibilidade e tente de novo."
+            notice = "Ligue o iGesture na lista de Acessibilidade que abriu. O controle começa sozinho. Se ele já aparece ligado, remova com o botão de menos e adicione de novo."
+            waitForTrust()
             return
         }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -285,6 +291,24 @@ final class CameraService: ObservableObject {
         test = nil
         notice = nil
         global = true
+    }
+
+    /// Espera a autorização por até 3 minutos e liga o controle assim que ela sair.
+    private func waitForTrust() {
+        trustTimer?.invalidate()
+        let limit = Date(timeIntervalSinceNow: 180)
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let granted = self.pointer.trusted
+                guard granted || Date() > limit else { return }
+                self.trustTimer?.invalidate()
+                self.trustTimer = nil
+                if granted { self.enableGlobal() }
+            }
+        }
+        trustTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func resetEngine() {

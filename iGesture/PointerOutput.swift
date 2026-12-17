@@ -1,6 +1,13 @@
 import AppKit
 import ApplicationServices
 
+enum SystemSettings {
+    @MainActor static func open(_ pane: String) {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
 /// Envia as ações ao macOS a partir do cursor do iGesture.
 /// O macOS tem um ponteiro só, então o do mouse é levado até o círculo no instante da ação e devolvido depois.
 @MainActor
@@ -18,8 +25,10 @@ final class PointerOutput {
 
     init() { refreshDisplays() }
 
+    /// O pedido coloca o iGesture na lista; em seguida a tela certa dos Ajustes já abre.
     func askForTrust() {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        SystemSettings.open("Privacy_Accessibility")
     }
 
     /// Posição, resolução e tamanho físico de cada monitor, como nos Ajustes do Sistema.

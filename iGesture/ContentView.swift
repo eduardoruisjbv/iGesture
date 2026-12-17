@@ -117,8 +117,8 @@ struct ContentView: View {
             if camera.global {
                 Button("Desligar controle do Mac") { camera.disableGlobal() }.tint(.orange)
             } else {
-                Button("Ligar controle do Mac") { camera.enableGlobal() }
-                    .disabled(camera.state != .running || camera.paused)
+                Button("Ligar controle do Mac") { camera.startControl() }
+                    .disabled(camera.state == .stopping)
             }
         }
         .controlSize(.large)
