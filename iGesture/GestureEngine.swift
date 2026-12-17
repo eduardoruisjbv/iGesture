@@ -23,20 +23,27 @@ struct GestureSettings: Equatable {
     var pinchEnter = 0.36
 }
 
-/// Suaviza muito quando a mão está lenta e pouco quando está rápida.
-struct OneEuroFilter {
-    private let minCutoff = 0.9, beta = 2.0
+/// Separa intenção de tremor. O tremor vai e volta, então a velocidade média dele, com direção, é quase zero;
+/// um movimento de propósito mantém a direção. O filtro só se abre para o segundo.
+struct IntentFilter {
     private var value: CGPoint?
-    private var speed = 0.0
+    private var last = CGPoint.zero
+    private var velocity = CGPoint.zero
+    /// Velocidade intencional, em larguras de palma por segundo.
+    private(set) var intent = 0.0
 
-    /// `scale` converte a velocidade para larguras de palma por segundo.
-    mutating func update(_ raw: CGPoint, dt: Double, scale: Double) -> CGPoint {
-        guard let last = value else { value = raw; return raw }
-        func alpha(_ cutoff: Double) -> Double { 1 / (1 + 1 / (2 * .pi * cutoff * dt)) }
-        let rawSpeed = hypot(raw.x - last.x, raw.y - last.y) / dt / scale
-        speed += alpha(1.5) * (rawSpeed - speed)
-        let a = alpha(minCutoff + beta * speed)
-        let next = CGPoint(x: last.x + a * (raw.x - last.x), y: last.y + a * (raw.y - last.y))
+    static func alpha(_ cutoff: Double, _ dt: Double) -> Double { 1 / (1 + 1 / (2 * .pi * cutoff * dt)) }
+
+    mutating func update(_ raw: CGPoint, dt: Double, firmness: Double) -> CGPoint {
+        guard let old = value else { value = raw; last = raw; return raw }
+        let a = Self.alpha(1.2, dt)
+        velocity = CGPoint(x: velocity.x + a * ((raw.x - last.x) / dt - velocity.x),
+                           y: velocity.y + a * ((raw.y - last.y) / dt - velocity.y))
+        last = raw
+        intent = hypot(velocity.x, velocity.y)
+        let rest = min(max(0.5 / max(firmness, 0.01), 0.3), 1.5)
+        let b = Self.alpha(rest + 2 * max(0, intent - 0.25), dt)
+        let next = CGPoint(x: old.x + b * (raw.x - old.x), y: old.y + b * (raw.y - old.y))
         value = next
         return next
     }
@@ -47,10 +54,10 @@ struct OneEuroFilter {
 struct SteadyString {
     private var slack = CGPoint.zero
 
-    /// `speed` em larguras de palma por segundo. O fio encurta quando a mão anda depressa.
-    mutating func pull(_ dx: Double, _ dy: Double, speed: Double, strength: Double) -> (Double, Double) {
+    /// O fio encurta quando há intenção de andar.
+    mutating func pull(_ dx: Double, _ dy: Double, intent: Double, firmness: Double) -> (Double, Double) {
         slack = CGPoint(x: slack.x + dx, y: slack.y + dy)
-        let length = 0.03 * strength / (1 + speed * 0.6)
+        let length = 0.06 * firmness / (1 + 4 * intent * intent)
         let far = Double(hypot(slack.x, slack.y))
         guard far > length, far > 0 else { return (0, 0) }
         let k = (far - length) / far
@@ -63,25 +70,32 @@ struct SteadyString {
 /// Mede quanto a mão andou entre quadros, em larguras de palma.
 /// Usa só os pontos vistos nos dois quadros, então um ponto que some não vira salto.
 struct HandMotion {
+    var firmness = 1.0
+    /// Duração do último passo.
+    private(set) var dt = 1.0 / 30
+    /// Este passo recomeçou do zero: o que estava por entregar não vale mais.
+    private(set) var restarted = false
     private var last: HandPose?
     private var lastTime: TimeInterval?
     private var palm: Double?
     private var track = CGPoint.zero
     private var smooth = CGPoint.zero
-    private var filter = OneEuroFilter()
+    private var filter = IntentFilter()
 
     mutating func step(_ pose: HandPose, at time: TimeInterval, joints: [Joint]) -> (dx: Double, dy: Double, speed: Double) {
         defer { last = pose; lastTime = time }
-        let size = palm.map { $0 + 0.2 * (pose.palm - $0) } ?? pose.palm
+        let size = palm.map { $0 + 0.1 * (pose.palm - $0) } ?? pose.palm
         palm = size
         guard let last, let lastTime, time > lastTime, time - lastTime <= 0.15,
               hypot(pose.center.x - last.center.x, pose.center.y - last.center.y) < 2 * size else {
             // Depois de uma falha, recomeça daqui em vez de saltar.
-            filter = OneEuroFilter()
+            restarted = true
+            filter = IntentFilter()
             track = .zero
-            smooth = filter.update(track, dt: 1 / 30, scale: size)
+            smooth = filter.update(track, dt: 1 / 30, firmness: firmness)
             return (0, 0, 0)
         }
+        restarted = false
         var dx = 0.0, dy = 0.0, n = 0.0
         for joint in joints {
             guard let a = last.points[joint], let b = pose.points[joint] else { continue }
@@ -89,12 +103,12 @@ struct HandMotion {
             dy += b.y - a.y
             n += 1
         }
-        if n > 0 { track = CGPoint(x: track.x + dx / n, y: track.y + dy / n) }
-        let dt = time - lastTime
-        let next = filter.update(track, dt: dt, scale: size)
-        let out = (Double(next.x - smooth.x) / size, Double(next.y - smooth.y) / size)
+        if n > 0 { track = CGPoint(x: track.x + dx / n / size, y: track.y + dy / n / size) }
+        dt = time - lastTime
+        let next = filter.update(track, dt: dt, firmness: firmness)
+        let out = (Double(next.x - smooth.x), Double(next.y - smooth.y))
         smooth = next
-        return (out.0, out.1, hypot(out.0, out.1) / dt)
+        return (out.0, out.1, filter.intent)
     }
 }
 
@@ -192,8 +206,9 @@ struct PointerEngine {
     static let disengageAfter = 1.5
     static let restAfter = 10.0
     static let clearView = 0.5
-    private static let knuckles: [Joint] = [.indexMCP, .middleMCP]
-    private static let pointers: [Joint] = [.indexMCP, .middleMCP, .indexPIP, .middlePIP]
+    // Quanto mais pontos na média, menos ruído da câmera.
+    private static let knuckles: [Joint] = [.indexMCP, .middleMCP, .ringMCP, .littleMCP]
+    private static let pointers: [Joint] = knuckles + [.indexPIP, .middlePIP]
 
     var settings = GestureSettings()
     private(set) var engaged = false
@@ -204,6 +219,8 @@ struct PointerEngine {
 
     private var motion = HandMotion()
     private var steady = SteadyString()
+    /// Movimento já decidido e ainda não entregue: sai aos poucos, para o passo ser regular.
+    private var pending = CGPoint.zero
     private var pointing = false
     private var pointFrames = 0, foldFrames = 0
     private var strayed: TimeInterval?
@@ -229,7 +246,11 @@ struct PointerEngine {
     }
 
     /// Outra mão ou outra câmera: continua o estado, mas não compara posições.
-    mutating func restartMotion() { motion = HandMotion() }
+    mutating func restartMotion() {
+        motion = HandMotion()
+        steady = SteadyString()
+        pending = .zero
+    }
 
     /// Mão esquecida na frente da câmera desliga sozinha depois de 10 s sem uso.
     mutating func update(_ pose: HandPose?, at time: TimeInterval) -> [GestureEvent] {
@@ -266,7 +287,13 @@ struct PointerEngine {
 
         // Enquanto os dedos se fecham, só os nós contam: o alvo não foge na hora do clique.
         let closing = indexPinch.approaching || middlePinch.approaching
+        motion.firmness = settings.steadiness
         let (dx, dy, speed) = motion.step(pose, at: time, joints: pressed || closing ? Self.knuckles : Self.pointers)
+
+        if motion.restarted {
+            steady = SteadyString()
+            pending = .zero
+        }
 
         if pressed { return whilePressed(dx: dx, dy: dy, speed: speed, at: time) }
         // Uma leitura trocada por um instante, no meio do movimento, não interrompe o cursor.
@@ -319,7 +346,11 @@ struct PointerEngine {
         foldFrames = pose.indexTucked ? foldFrames + 1 : 0
         if pointFrames >= 2 { pointing = true }
         if foldFrames >= 3 { pointing = false }
-        guard pointing else { mode = .hold; return [] }
+        guard pointing else {
+            mode = .hold
+            pending = .zero
+            return []
+        }
         mode = .point
         lastPoint = time
         // Freia aos poucos conforme os dedos se fecham, para o alvo não fugir na hora do clique.
@@ -328,12 +359,17 @@ struct PointerEngine {
         return move(dx * calm, dy * calm, speed * calm)
     }
 
-    private mutating func move(_ rawX: Double, _ rawY: Double, _ speed: Double) -> [GestureEvent] {
-        let (dx, dy) = steady.pull(rawX, rawY, speed: speed, strength: settings.steadiness)
-        let t = min(max((speed - 0.5) / 5.5, 0), 1)
-        let gain = (320 + 1080 * t * t * (3 - 2 * t)) * settings.sensitivity
-        guard hypot(dx, dy) * gain > 0.05 else { return [] }
-        return [.move(dx: dx * gain, dy: dy * gain)]
+    private mutating func move(_ rawX: Double, _ rawY: Double, _ intent: Double) -> [GestureEvent] {
+        let (dx, dy) = steady.pull(rawX, rawY, intent: intent, firmness: settings.steadiness)
+        // Devagar é preciso, depressa atravessa os monitores.
+        let t = min(max((intent - 0.3) / 4.5, 0), 1)
+        let gain = (170 + 1230 * t * t * (3 - 2 * t)) * settings.sensitivity
+        pending = CGPoint(x: pending.x + dx * gain, y: pending.y + dy * gain)
+        let a = IntentFilter.alpha(1.2 + 3 * intent, motion.dt)
+        let out = CGPoint(x: pending.x * a, y: pending.y * a)
+        guard hypot(out.x, out.y) > 0.05 else { return [] }
+        pending = CGPoint(x: pending.x - out.x, y: pending.y - out.y)
+        return [.move(dx: out.x, dy: out.y)]
     }
 
     private mutating func whilePressed(dx: Double, dy: Double, speed: Double, at time: TimeInterval) -> [GestureEvent] {

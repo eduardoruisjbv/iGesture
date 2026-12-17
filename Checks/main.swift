@@ -95,7 +95,7 @@ for (name, turn, depth) in [("para cima", 0.0, 1.0), ("inclinados à esquerda", 
                             ("inclinados à direita", 0.7, 1.0), ("para a câmera", -0.4, 0.45)] {
     var v = engagedRig()
     _ = v.still(0.2, hand(fist))
-    _ = v.still(0.2, hand(two, turn: turn, depth: depth))
+    _ = v.still(0.6, hand(two, turn: turn, depth: depth))
     let m = travel(v.run(0.5) { [hand(two, x: 0.6 + 0.1 * $0, turn: turn, depth: depth)] })
     check(m.x > 100 && abs(m.y) < 15, "dois dedos \(name) movem (\(Int(m.x)) pt)")
 }
@@ -337,14 +337,27 @@ var pos = (0.0, 0.0), far = 0.0
 for e in noise { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
 check(far < 8 && noise.allSatisfy { if case .move = $0 { return true }; return false }, "mão parada com ruído fica estável (\(String(format: "%.1f", far)) pt)")
 
-r = engagedRig()
-let tremor = r.run(4) { k in
-    let t = k * 4
-    return [hand(two, x: 0.6 + 0.15 * 0.04 * sin(2 * .pi * 9 * t), y: 0.6 + 0.15 * 0.03 * sin(2 * .pi * 7 * t + 1))]
+/// Tremor de braço no ar: rápido (7 e 9 Hz), balanço lento (0,6 e 1,3 Hz) e ruído da câmera em cada ponto.
+func shaky(_ t: Double, x: Double = 0.6, y: Double = 0.6) -> Hand {
+    func wave(_ p: Double) -> Double {
+        0.15 * (0.012 * sin(2 * .pi * 9.3 * t + p) + 0.008 * sin(2 * .pi * 7.1 * t + 2 * p) + 0.025 * sin(2 * .pi * 1.3 * t + 3 * p) + 0.03 * sin(2 * .pi * 0.6 * t + p))
+    }
+    let h = hand(two, x: x + wave(1), y: y + wave(2.2))
+    return Hand(side: .right, landmarks: h.landmarks.map {
+        HandLandmark(joint: $0.joint, position: CGPoint(x: $0.position.x + .random(in: -0.0017...0.0017, using: &g),
+                     y: $0.position.y + .random(in: -0.003...0.003, using: &g)), confidence: 1) })
 }
+r = engagedRig()
+let tremor = r.run(8) { [shaky($0 * 8)] }
 pos = (0.0, 0.0); far = 0
-for e in tremor.suffix(60) { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
-check(far < 1, "tremor de 3 mm não mexe o cursor (\(String(format: "%.1f", far)) pt)")
+for e in tremor.dropFirst(10) { if case .move(let dx, let dy) = e { pos = (pos.0 + dx, pos.1 + dy); far = max(far, hypot(pos.0, pos.1)) } }
+check(far < 6, "braço tremendo no ar por 8 s mexe pouco o cursor (\(String(format: "%.1f", far)) pt)")
+r = engagedRig()
+let line = r.run(3) { [shaky($0 * 3, x: 0.6 + 0.15 * 1.5 * $0)] }
+var off = 0.0, reach = 0.0
+for e in line { if case .move(let dx, let dy) = e { off += dy; reach = max(reach, abs(off)); } }
+check(travel(line).x > 150 && reach < 12, "traço horizontal lento sai reto, mesmo tremendo (desvio \(String(format: "%.1f", reach)) pt em \(Int(travel(line).x)))")
+
 // Um gesto real tem polegar oscilando e leituras trocadas de vez em quando
 func stutter(_ body: (Int) -> Hand) -> Double {
     var v = engagedRig(), moves: [Double] = []
@@ -352,15 +365,16 @@ func stutter(_ body: (Int) -> Hand) -> Double {
         let e = v.run(1.0 / 30) { _ in [body(k)] }
         moves.append(travel(e).x)
     }
-    let steady = moves[20..<55]
+    let steady = moves[30..<58]
     return Double(steady.filter { $0 < 0.35 * steady.reduce(0, +) / Double(steady.count) }.count)
 }
 let wobble = { (k: Int) -> Double in 0.9 + 0.12 * sin(Double(k) * 2.1) }
 check(stutter { hand(two, x: 0.5 + 0.006 * Double($0), pinch: wobble($0)) } == 0, "polegar oscilando não picota o movimento")
 check(stutter { hand(two, x: 0.5 + 0.0012 * Double($0), pinch: wobble($0)) } == 0, "movimento lento não prende e solta")
 check(stutter { hand($0 % 11 < 3 ? three : ($0 % 17 < 3 ? open : two), x: 0.5 + 0.006 * Double($0)) } == 0, "leitura trocada por 3 quadros não para o cursor")
+r = engagedRig()
 let slow = travel(r.run(2) { [hand(two, x: 0.6 + 0.15 * 0.8 * $0)] }).x
-check(slow > 120, "movimento lento e intencional passa (\(Int(slow)) pt)")
+check(slow > 90, "movimento lento e intencional passa (\(Int(slow)) pt)")
 let steps = r.run(1) { _ in [hand(two, x: 0.72)] }
 check(abs(travel(steps).x) < 25, "ao parar, o cursor assenta sem escorregar (\(Int(travel(steps).x)) pt)")
 
@@ -381,8 +395,8 @@ for target in TargetTest.targets {
     for (e, c) in events { test.handle(e, cursor: at(c), area: area, at: 2) }
 }
 check(test.current == nil && test.totalMisses == 1, "sequência de alvos completa, com um erro contado")
-let line = RecordedFrame(t: 1, aspect: 1.33, camera: "mac", hands: [RecordedHand(hand(two)), RecordedHand(helper(1))], events: ["up"], engaged: true)
-let copy = try JSONDecoder().decode(RecordedFrame.self, from: JSONEncoder().encode(line))
+let record = RecordedFrame(t: 1, aspect: 1.33, camera: "mac", hands: [RecordedHand(hand(two)), RecordedHand(helper(1))], events: ["up"], engaged: true)
+let copy = try JSONDecoder().decode(RecordedFrame.self, from: JSONEncoder().encode(record))
 check(copy.allHands.count == 2 && copy.allHands[1].side == .left, "gravação lê o que escreveu")
 let old = #"{"t":1,"aspect":1.3,"joints":{"wrist":[0.1,0.2,1]},"events":[],"engaged":false}"#
 check(try JSONDecoder().decode(RecordedFrame.self, from: Data(old.utf8)).allHands.count == 1, "ainda lê gravações da versão anterior")
