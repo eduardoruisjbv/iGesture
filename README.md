@@ -4,7 +4,15 @@ Controle o Mac com as mãos, pela câmera. macOS 15+, Apple Silicon, SwiftUI, AV
 
 ## Instalar
 
-Clique duas vezes em **Instalar iGesture.command**. Ele testa a lógica, compila e instala o app em `~/Applications/iGesture.app`. Precisa do Xcode. Depois disso, abra o iGesture como qualquer outro app.
+Precisa do Xcode. No Terminal, baixe o projeto e rode o instalador:
+
+```sh
+git clone https://github.com/eduardoruisjbv/iGesture.git
+cd iGesture
+./"Instalar iGesture.command"
+```
+
+Com o projeto já baixado, também dá para clicar duas vezes em **Instalar iGesture.command**. Ele testa a lógica, compila e instala o app em `~/Applications/iGesture.app`. Depois disso, abra o iGesture como qualquer outro app.
 
 ## Usar
 

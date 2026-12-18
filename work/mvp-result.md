@@ -14,10 +14,9 @@ MVP implementado no [iGesture](./iGesture) com três subagentes reais, responsá
 
 ### Como executar
 
-No Terminal:
+No Terminal, dentro da pasta `iGesture`:
 
 ```bash
-cd iGesture
 open DerivedData/Build/Products/Debug/iGesture.app
 ```
 
